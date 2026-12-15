@@ -2,19 +2,17 @@
 
 把 vivo 录音机的原音、手机已有的转写和原子笔记拉到本地，交给脚本或 Agent 处理。**只在扫码登录时打开 Chrome**，之后直接走 HTTPS。无需安装 vivo 办公套件，也没有常驻服务。
 
-适配中国大陆账号的 [vivo 办公套件网页版](https://pc.vivo.com.cn/suite)。先在手机上开启对应的云同步，确认网页版能看到资料。CLI 只读访问云端。它不会新建转写、回写笔记或删除资料。
+适配中国大陆账号的 [vivo 办公套件网页版](https://pc.vivo.com.cn/suite)。先在手机上开启对应的云同步，确认网页版能看到资料。`sync` 单向导出，不会把电脑上的修改或删除同步到手机。移入和恢复云端回收站需要单独确认。
 
 ## 第一次使用
 
-需要 Node.js 22.14 或更高版本，登录时需要 Chrome 或 Chromium。项目按私有安装包和源码分发。以下示例适用于 macOS 和 Linux。
+需要 Node.js 22.14 或更高版本，登录时需要 Chrome 或 Chromium。以下示例适用于 macOS 和 Linux。
 
-**有本地安装包**时，将 `TGZ` 换成实际路径。安装到独立目录，依赖从当前 npm 源或缓存取得。
+**从 npm 安装**到项目，可用 `pnpm exec vivocloud` 执行各命令。若使用本地安装包，把包名换成安装包的绝对路径。
 
 ```sh
-TGZ="/绝对路径/vivocloud-cli-0.2.0.tgz"
-APP="$HOME/.local/opt/vivocloud"
-npm install --prefix "$APP" --ignore-scripts --no-audit --no-fund --no-save "$TGZ"
-export VIVOCLOUD_ROOT="$APP/node_modules/vivocloud-cli"
+pnpm add --save-exact vivocloud-cli
+export VIVOCLOUD_ROOT="$PWD/node_modules/vivocloud-cli"
 ```
 
 **使用源码**时，在项目根目录构建。
@@ -112,6 +110,25 @@ archive/
 - `--since` 和 `--until` 按录音时间或笔记修改时间筛选。只填日期时按系统时区计算，结束日含当天。`--limit` 对录音、笔记分别计数。音频和对应文字合占一个名额。
 - 每次重新查云端目录，已保存版本通常跳过。转写后到可单独拉取，长期接收可省略时间条件。`sync --no-transcripts` 跳过文字。云端资料删除后本地副本保留。
 - 文件搬走后默认跳过。需要补缺时用 `--restore-missing`。内容被改动时先保护本地修改，再按需用 `--force`。重名时复用相同文件或另存新文件。中断后保留已完成项，未完成的单个文件从头下载。
+
+## 消费后清理云端
+
+`rec` 和 `note` 都提供 `trash`（查看回收站）、`delete`（移入）和 `restore`（恢复）。**这些变更可能同步到手机及其他设备。** 属于实验功能，请先用可丢弃的测试资料验证移入、恢复和手机联动。普通同步从不自动清理。CLI 没有永久删除、清空或按名称删除命令。
+
+```sh
+vivocloud rec list --type recorder --json
+vivocloud rec delete "$ID" --dry-run --json
+# 核对预演的 ID、标题和下游处理结果后，把 data.confirmation 赋给 CODE
+vivocloud rec delete "$ID" --confirm "$CODE" --json
+vivocloud rec trash --json
+vivocloud rec restore "$ID" --dry-run --json
+# 需要恢复时，用这次恢复预演给出的新确认码
+vivocloud rec restore "$ID" --confirm "$RESTORE_CODE" --json
+```
+
+将 `rec` 换成 `note` 即可处理笔记。可以指定多个 ID。自定义归档时，`delete -o` 传对应的 `recordings` 或 `notes` 子目录。预演和执行都会检查当前账号、版本、主文件以及已有转写或附件。转写未导出、文件被移走、笔记转换有警告等情况会阻止清理。请在下游处理完成且本地副本还完整时执行。
+
+默认只预演。执行后复查云端两侧列表，遇到 `UNCONFIRMED` 应先查状态。云端保留期有限，详见[回收站操作指南](skills/vivocloud/references/trash.md)与[验证边界](docs/verification.md)。
 
 ## 会话与隐私
 

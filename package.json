@@ -1,8 +1,20 @@
 {
   "name": "vivocloud-cli",
-  "version": "0.2.0",
-  "private": true,
-  "description": "Read-only vivo Cloud CLI for local recordings, Atomic Notes, and agent workflows",
+  "version": "0.3.0",
+  "author": "ceynri <ceynri@gmail.com>",
+  "description": "Export vivo Cloud recordings, transcripts and Atomic Notes, verify local archives and manage cloud trash.",
+  "keywords": [
+    "vivo",
+    "cloud",
+    "cli",
+    "recordings",
+    "notes",
+    "markdown"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
   "type": "module",
   "bin": {
     "vivocloud": "dist/cli.js"

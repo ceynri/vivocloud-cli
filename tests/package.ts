@@ -60,7 +60,7 @@ test('installed package supports the documented workflows from a different direc
     'docs/verification.md',
     'NOTICE',
     'skills/vivocloud/SKILL.md',
-    ...['note', 'recording', 'ingest'].map((name) => 'skills/vivocloud/references/' + name + '.md'),
+    ...['note', 'recording', 'ingest', 'trash'].map((name) => 'skills/vivocloud/references/' + name + '.md'),
   ]) {
     assert.ok(paths.has(required), 'missing ' + required);
   }
@@ -122,6 +122,9 @@ test('installed package supports the documented workflows from a different direc
   assert.equal(first.transcripts.length, 1);
   assert.equal(run(['sync', '--dry-run']).data.planned.length, 0);
   assert.equal(run(['verify']).data.valid, 3);
+  assert.equal(run(['note', 'delete', 'sample', '--dry-run']).data.dryRun, true);
+  assert.equal(run(['rec', 'delete', 'one', '--dry-run']).data.dryRun, true);
+  assert.equal(run(['note', 'restore', 'old', '--dry-run']).data.dryRun, true);
   assert.equal(run(['logout']).data.removed, true);
   const inbox = run(['inbox']).data;
   assert.deepEqual(
