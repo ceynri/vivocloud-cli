@@ -1,0 +1,306 @@
+#!/usr/bin/env node
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { Command, CommanderError } from 'commander';
+import { failure, Fault } from './core.js';
+import { makeFilter, positiveInt, select, type Filters } from './filters.js';
+import { login } from './login.js';
+import { markdown, transcriptMarkdown } from './markdown.js';
+import { folders, notes, readNote } from './notes.js';
+import { date, line, listing, outcome, printReport } from './output.js';
+import { pullNotes, pullRecordings, sync } from './pull.js';
+import { recordings, hasText } from './recordings.js';
+import { SessionStore } from './session.js';
+import { localDirs, localFiles, verify } from './state.js';
+
+const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const json = process.argv.slice(2).includes('--json');
+const store = new SessionStore();
+const program = new Command()
+  .name('vivocloud')
+  .version(version)
+  .description('只读拉取 vivo 云端录音、已有转写和原子笔记。')
+  .option('--json', '输出单个 JSON 对象，供 Agent 和脚本使用')
+  .exitOverride()
+  .configureOutput({ writeErr: () => {} });
+const base = resolve(process.env.VIVOCLOUD_OUTPUT || join(homedir(), '.local', 'share', 'vivocloud'));
+const recDir = join(base, 'recordings');
+const noteDir = join(base, 'notes');
+
+type ExportFlags = Filters & {
+  output?: string;
+  dryRun?: boolean;
+  force?: boolean;
+  restoreMissing?: boolean;
+  withTranscript?: boolean;
+  transcripts?: boolean;
+};
+
+function output(command: Command) {
+  return command.option('-o, --output <目录>', '本地输出目录');
+}
+function filterFlags(command: Command) {
+  return command
+    .option('-q, --query <关键词>', '按标题或笔记摘要筛选')
+    .option('--since <时间>', '起始时间，支持 7d、12h、today、YYYY-MM-DD 或 ISO 时间')
+    .option('--until <时间>', '结束时间，仅填日期时包含整天');
+}
+function typeFlag(command: Command, bulk = false) {
+  return command.option(
+    '--type <类型>',
+    'recorder,phonecall,app,unknown 或 all，默认 ' + (bulk ? 'recorder' : 'all'),
+  );
+}
+function noteFlags(command: Command) {
+  return filterFlags(command).option('--folder <名称或ID>', '按笔记分组过滤');
+}
+function limitFlag(command: Command) {
+  return command.option('--limit <条数>', '最新 N 条，增量拉取时只计待拉取项');
+}
+function pullFlags(command: Command) {
+  return output(limitFlag(command))
+    .option('--dry-run', '预览增量，跳过文件下载和写入')
+    .option('--force', '重新获取匹配项，保留已有文件')
+    .option('--restore-missing', '补回本地已移走的文件');
+}
+function options(flags: ExportFlags, dir: string, limit?: number) {
+  return {
+    output: flags.output || dir,
+    limit,
+    dryRun: flags.dryRun,
+    force: flags.force,
+    restoreMissing: flags.restoreMissing,
+  };
+}
+function print(data: unknown, display?: () => string) {
+  outcome(json, data, display ?? (() => JSON.stringify(data, null, 2)));
+}
+
+program
+  .command('login')
+  .description('只在这一步打开独立的 Chrome，扫码登录 vivo 官网')
+  .option('--timeout <秒>', '等待扫码的时间', '300')
+  .action(async (flags: { timeout: string }) => {
+    if (json || !process.stdin.isTTY)
+      throw new Fault('USAGE', '登录需要在交互式终端运行 vivocloud login，不要加 --json。');
+    const seconds = positiveInt(flags.timeout, '--timeout');
+    if (seconds > 3600) throw new Fault('USAGE', '扫码等待时间不能超过 3600 秒。');
+    const result = await login(seconds, store);
+    print(result, () => '登录成功。现在可以运行 vivocloud sync --dry-run。');
+  });
+program
+  .command('status')
+  .alias('whoami')
+  .description('通过 HTTP 验证登录，显示脱敏账号标识')
+  .action(async () => {
+    const account = await store.use(async (client) => client.account.fingerprint);
+    print({ loggedIn: true, account }, () => '当前账号 ' + account + '，登录有效。');
+  });
+program
+  .command('logout')
+  .description('仅删除本机 CLI 会话，保留本地文件和云端数据')
+  .action(async () => {
+    const removed = await store.logout();
+    print({ removed }, () => (removed ? '已清除本机登录记录。' : '当前没有本机登录记录。'));
+  });
+
+const rec = program.command('rec').alias('recording').description('录音机原文件和手机端已有的文字');
+function recList(flags: Filters) {
+  const filter = makeFilter(flags);
+  return store
+    .use(async (client) =>
+      (await recordings(client))
+        .filter(filter.recording)
+        .slice(0, filter.limit)
+        .map((item) => item.info),
+    )
+    .then((items) =>
+      print(items, () =>
+        listing(
+          items,
+          (r) => `${r.id}  ${date(r.recordedAt)}  ${r.type}  ${r.duration ?? '?'}s  ${line(r.title)}`,
+        ),
+      ),
+    );
+}
+function recListFlags(cmd: Command) {
+  return limitFlag(typeFlag(filterFlags(cmd))).option('--text', '关键词也匹配转写、整理稿和摘要');
+}
+recListFlags(rec.command('list').description('按录音时间倒序列出，默认所有类型')).action(recList);
+recListFlags(rec.command('search <关键词>').description('按关键词搜索录音')).action(
+  (query: string, flags: Filters) => recList({ ...flags, query }),
+);
+typeFlag(filterFlags(rec.command('stats').description('统计录音条数、大小和转写覆盖情况'))).action(
+  async (flags: Filters) => {
+    const filter = makeFilter(flags);
+    const list = await store.use(async (client) => (await recordings(client)).filter(filter.recording));
+    print({
+      count: list.length,
+      bytes: list.reduce((s, r) => s + (r.info.size ?? 0), 0),
+      duration: list.reduce((s, r) => s + (r.info.duration ?? 0), 0),
+      downloadable: list.filter((r) => r.info.available).length,
+      transcripts: list.filter((r) => r.info.hasTranscript).length,
+      arrangements: list.filter((r) => r.info.hasArrangement).length,
+      summaries: list.filter((r) => r.info.hasSummary).length,
+    });
+  },
+);
+rec
+  .command('info <id>')
+  .description('按 ID 查看录音信息')
+  .action(async (id: string) => {
+    const item = await store.use(async (client) => select(await recordings(client), [id])[0]!);
+    print(item.info);
+  });
+rec
+  .command('transcript <id>')
+  .description('读取手机已有的逐段转写、整理稿和摘要，不发起新转写')
+  .action(async (id: string) => {
+    const item = await store.use(async (client) => select(await recordings(client), [id])[0]!);
+    if (!hasText(item)) throw new Fault('NOT_FOUND', '此录音尚无同步到云端的文字。');
+    print({ id, title: item.info.title, ...item.transcript }, () => transcriptMarkdown(item));
+  });
+function recPull(cmd: Command, textOnly: boolean) {
+  const configured = typeFlag(pullFlags(filterFlags(cmd)), true);
+  if (!textOnly) configured.option('--with-transcript', '同时导出可用的转写 Markdown');
+  configured.action(async (flags: ExportFlags) => {
+    const filter = makeFilter(flags, 'recorder');
+    const report = await store.use(async (client) =>
+      pullRecordings(
+        client,
+        (await recordings(client)).filter(filter.recording),
+        options(flags, recDir, filter.limit),
+        textOnly ? 'text' : flags.withTranscript ? 'both' : 'audio',
+      ),
+    );
+    printReport(json, report);
+  });
+}
+recPull(rec.command('pull').description('增量拉取原录音，默认仅普通录音'), false);
+recPull(rec.command('export-text').description('只下载已有转写为 Markdown，跳过音频文件'), true);
+output(rec.command('download <ids...>').description('按指定 ID 下载原文件，保留同名文件'))
+  .option('--with-transcript', '同时导出可用的转写')
+  .action(async (ids: string[], flags: ExportFlags) => {
+    const report = await store.use(async (client) =>
+      pullRecordings(
+        client,
+        select(await recordings(client), ids),
+        { ...options(flags, recDir), force: true },
+        flags.withTranscript ? 'both' : 'audio',
+      ),
+    );
+    printReport(json, report);
+  });
+
+const note = program.command('note').description('原子笔记和分组');
+async function noteList(flags: Filters) {
+  const filter = makeFilter(flags);
+  const items = await store.use(async (client) =>
+    (await notes(client))
+      .filter(filter.note)
+      .slice(0, filter.limit)
+      .map((entry) => entry.info),
+  );
+  print(items, () =>
+    listing(
+      items,
+      (n) => `${n.id}  ${date(n.updatedAt)}  ${line(n.title) || '无标题'}${n.encrypted ? ' [加密]' : ''}`,
+    ),
+  );
+}
+limitFlag(noteFlags(note.command('list').description('按修改时间倒序列出笔记'))).action(noteList);
+limitFlag(noteFlags(note.command('search <关键词>').description('匹配标题或云端摘要'))).action(
+  (query: string, flags: Filters) => noteList({ ...flags, query }),
+);
+note
+  .command('folders')
+  .description('列出分组')
+  .action(async () => {
+    const result = await store.use(folders);
+    print(result, () => listing(result, (f) => f.id + '  ' + line(f.name)));
+  });
+note
+  .command('get <id>')
+  .description('读取一篇笔记，默认输出 Markdown')
+  .option('--raw', '读取原始正文 HTML')
+  .action(async (id: string, flags: { raw?: boolean }) => {
+    const result = await store.use(async (client) => {
+      const entry = select(await notes(client), [id])[0]!;
+      const doc = await readNote(client, entry);
+      const attachments = doc.resources.map((r) => ({
+        id: r.id,
+        name: r.name,
+        mime: r.mime,
+        size: r.ref.bytes,
+      }));
+      return { ...entry.info, attachments, ...(flags.raw ? { html: doc.html } : markdown(doc)) };
+    });
+    print(result, () => ('html' in result ? result.html : result.markdown));
+  });
+pullFlags(
+  noteFlags(note.command('export [ids...]').alias('pull').description('增量导出 Markdown 和附件，默认全部')),
+).action(async (ids: string[], flags: ExportFlags) => {
+  const filter = makeFilter(flags);
+  const result = await store.use(async (client) => {
+    const list = await notes(client);
+    const chosen = (ids?.length ? select(list, ids) : list).filter(filter.note);
+    return pullNotes(client, chosen, options(flags, noteDir, filter.limit));
+  });
+  printReport(json, result);
+});
+
+typeFlag(
+  pullFlags(filterFlags(program.command('sync').description('增量拉取普通录音、已有文字和原子笔记'))),
+  true,
+)
+  .option('--no-transcripts', '跳过录音文字')
+  .action(async (flags: ExportFlags) => {
+    const filter = makeFilter(flags, 'recorder');
+    printReport(
+      json,
+      await store.use((client) =>
+        sync(client, options(flags, base, filter.limit), filter, flags.transcripts !== false),
+      ),
+    );
+  });
+output(program.command('files').description('离线列出最新本地文件，供 Agent 重新取用')).action(
+  async (flags: ExportFlags) => {
+    const dirs = await localDirs(flags.output || base);
+    const files = (await Promise.all(dirs.map(localFiles))).flat();
+    print(files, () => listing(files, (f) => `${f.kind}  ${f.present ? '' : '[缺失] '}${line(f.file)}`));
+  },
+);
+output(program.command('verify').description('离线核对本地文件大小和 SHA-256')).action(
+  async (flags: ExportFlags) => {
+    const dirs = await localDirs(flags.output || base);
+    const results = await Promise.all(dirs.map(verify));
+    const checked = results.reduce((sum, r) => sum + r.checked, 0);
+    const issues = results.flatMap((r) => r.issues);
+    outcome(
+      json,
+      { checked, valid: checked - issues.length, issues },
+      () =>
+        [
+          `已校验 ${checked} 个文件，${issues.length} 个缺失或已更改。`,
+          ...issues.map((i) => i.reason + '  ' + line(i.file)),
+        ].join('\n'),
+      !!issues.length,
+    );
+  },
+);
+
+try {
+  if (process.argv.length === 2) program.outputHelp();
+  else await program.parseAsync(process.argv);
+} catch (error) {
+  if (!(error instanceof CommanderError && error.exitCode === 0)) {
+    const result =
+      error instanceof CommanderError
+        ? { code: 'USAGE', error: '参数不正确，请运行 vivocloud --help 或子命令 --help。' }
+        : failure(error);
+    if (json) process.stdout.write(JSON.stringify({ ok: false, ...result }) + '\n');
+    else process.stderr.write(`[${result.code}] ${result.error}\n`);
+    process.exitCode = 1;
+  }
+}

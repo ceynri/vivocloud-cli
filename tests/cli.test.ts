@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { CookieJar } from 'tough-cookie';
+import { sha256 } from '../src/core.js';
+import { ORIGIN } from '../src/http.js';
+import { SessionStore } from '../src/session.js';
+import { temp } from './fixtures.js';
+
+async function cli(t: TestContext, auth = true) {
+  const root = await temp(t);
+  const home = join(root, 'home');
+  const output = join(root, '输出 目录');
+  if (auth) {
+    const jar = new CookieJar();
+    jar.setCookieSync('sample=fake-cookie; Path=/; Secure', ORIGIN);
+    await new SessionStore(home).save(sha256('vivocloud:cn:42').slice(0, 20), jar);
+  }
+  return (args: string[], expected = 0, fail = false) => {
+    const code = "await import('./tests/cli-fixture.ts');await import('./src/cli.ts')";
+    const result = spawnSync(
+      process.execPath,
+      ['--import', 'tsx/esm', '--input-type=module', '-e', code, '--', 'vivocloud', ...args, '--json'],
+      {
+        encoding: 'utf8',
+        timeout: 12000,
+        env: {
+          ...process.env,
+          VIVOCLOUD_HOME: home,
+          VIVOCLOUD_OUTPUT: output,
+          FIXTURE_ERROR: fail ? '1' : '',
+        },
+      },
+    );
+    assert.equal(result.status, expected, result.stderr || result.stdout);
+    assert.equal(result.stderr, '');
+    assert.doesNotMatch(result.stdout, /fake-cookie|sensitive-example|sample-grant|local-only/);
+    assert.equal(result.stdout.trimEnd().split('\n').length, 1);
+    const envelope = JSON.parse(result.stdout);
+    assert.equal(envelope.ok, expected !== 1);
+    return envelope;
+  };
+}
+test('JSON errors never start a GUI and usage errors precede any login requirement', async (t) => {
+  const run = await cli(t, false);
+  assert.equal(run(['status'], 1).code, 'AUTH_REQUIRED');
+  assert.equal(run(['login'], 1).code, 'USAGE');
+  assert.equal(run(['rec', 'pull', '--limit', '0'], 1).code, 'USAGE');
+  assert.equal(run(['rec', 'pull', '--type', 'wrong'], 1).code, 'USAGE');
+  assert.equal(run(['rec', 'delete'], 1).code, 'USAGE');
+});
+test('CLI scopes bulk pulls to ordinary recordings and filters with aliases', async (t) => {
+  const run = await cli(t);
+  assert.equal(run(['recording', 'list']).data.length, 2);
+  assert.equal(run(['rec', 'list', '--type', 'phonecall']).data[0].id, 'call');
+  assert.equal(run(['rec', 'search', '原文', '--text', '--limit', '1']).data.length, 1);
+  assert.equal(run(['rec', 'info', 'one']).data.title, '普通录音');
+  assert.equal(run(['rec', 'transcript', 'one']).data.segments[0].text, '原文');
+  assert.equal(run(['rec', 'download', 'absent'], 1).code, 'NOT_FOUND');
+  assert.equal(run(['rec', 'export-text']).data.pulled[0].kind, 'transcript');
+  assert.equal(run(['rec', 'pull']).data.pulled.length, 1);
+  assert.equal(run(['rec', 'pull', '--type', 'all']).data.pulled[0].id, 'call');
+});
+test('single note and text search commands return content, never transport values', async (t) => {
+  const run = await cli(t);
+  assert.equal(run(['note', 'search', '摘要']).data[0].id, 'sample');
+  assert.equal(run(['note', 'get', 'sample']).data.markdown, '离线示例');
+  assert.equal(run(['note', 'get', 'sample', '--raw']).data.html, '<p>离线示例</p>');
+  assert.equal(run(['note', 'export', 'sample']).data.pulled.length, 1);
+  assert.equal(run(['note', 'pull']).data.alreadyPulled, 1);
+});
+test('sync, partial failure, incremental resume and offline verification have stable exit codes', async (t) => {
+  const run = await cli(t);
+  const preview = run(['sync', '--dry-run']).data;
+  assert.equal(preview.planned.length, 3);
+  assert.equal(preview.pulled.length, 0);
+  const result = run(['sync'], 2, true).data;
+  assert.equal(result.failed.length, 1);
+  assert.equal(result.failed[0].code, 'INCOMPLETE');
+  assert.equal(result.pulled.length, 2);
+  assert.ok(result.pulled[0].file.startsWith('/'));
+  const next = run(['sync']).data;
+  assert.equal(next.pulled.length, 0);
+  assert.equal(next.transcripts.length, 0);
+  assert.equal(run(['logout']).data.removed, true);
+  assert.equal(run(['status'], 1).code, 'AUTH_REQUIRED');
+  const files = run(['files']).data;
+  assert.ok(files.length >= 3);
+  assert.equal(run(['verify']).data.issues.length, 0);
+  await writeFile(files[0].file, 'changed');
+  assert.equal(run(['verify'], 2).data.issues[0].reason, 'changed');
+});

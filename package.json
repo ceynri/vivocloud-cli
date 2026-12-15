@@ -1,0 +1,46 @@
+{
+  "name": "vivocloud-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read-only vivo Cloud CLI for local recordings, Atomic Notes, and agent workflows",
+  "type": "module",
+  "bin": {
+    "vivocloud": "dist/cli.js"
+  },
+  "files": [
+    "dist/*.js",
+    "README.md",
+    "NOTICE",
+    "docs/*.md",
+    "skills/vivocloud/SKILL.md"
+  ],
+  "engines": {
+    "node": ">=22.14"
+  },
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "tsc && node -e \"require('fs').chmodSync('dist/cli.js', 0o755)\"",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "test": "node --import tsx/esm --test tests/*.test.ts",
+    "test:live": "node --import tsx/esm --test tests/live.ts",
+    "format": "prettier --write src tests package.json tsconfig*.json",
+    "format:check": "prettier --check src tests package.json tsconfig*.json",
+    "check": "pnpm format:check && pnpm typecheck && pnpm test && pnpm build",
+    "prepack": "npm run build",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@mixmark-io/domino": "2.3.0",
+    "commander": "14.0.3",
+    "playwright-core": "1.66.0",
+    "tough-cookie": "6.1.1",
+    "turndown": "7.2.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/turndown": "^5.0.5",
+    "prettier": "^3.10.3",
+    "tsx": "^4.21.0",
+    "typescript": "~5.9.3"
+  }
+}

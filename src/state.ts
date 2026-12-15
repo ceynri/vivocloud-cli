@@ -1,0 +1,151 @@
+import { readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { Fault, object } from './core.js';
+import { inspect, type Artifact } from './files.js';
+import { atomicJson, locked, stat } from './local.js';
+import type { Recording } from './recordings.js';
+import type { Note } from './notes.js';
+
+const STATE_FILE = '.vivocloud-state.json';
+const digest = /^[a-f0-9]{64}$/;
+export type Kind = 'recording' | 'transcript' | 'note';
+type LocalInfo =
+  Pick<Recording, 'type' | 'duration' | 'recordedAt' | 'timeSource'> | Pick<Note, 'createdAt' | 'updatedAt'>;
+// Preserve only the local routing fields, never the original cloud response.
+export function localInfo(info: LocalInfo): LocalInfo {
+  if ('recordedAt' in info) {
+    const { type, duration, recordedAt, timeSource } = info;
+    return { type, duration, recordedAt, timeSource };
+  }
+  return { createdAt: info.createdAt, updatedAt: info.updatedAt };
+}
+export type Snapshot = {
+  version: string;
+  main: Artifact;
+  assets: Artifact[];
+  info?: LocalInfo;
+};
+export type State = { version: 1; account: string; entries: Record<string, Snapshot> };
+
+function validFile(value: unknown, attachment: boolean) {
+  const file = object(value, '本地状态文件');
+  if (
+    typeof file.path !== 'string' ||
+    typeof file.sha256 !== 'string' ||
+    !digest.test(file.sha256) ||
+    typeof file.bytes !== 'number' ||
+    !Number.isSafeInteger(file.bytes) ||
+    file.bytes <= 0
+  )
+    return false;
+  const [prefix, name, ...extra] = file.path.split('/');
+  if (attachment ? prefix !== 'assets' || !name || extra.length : name != null) return false;
+  const base = attachment ? name : prefix;
+  return !!base && !base.startsWith('.') && !/[:\\\x00-\x1f]/.test(base);
+}
+
+export async function loadState(dir: string, account?: string): Promise<State> {
+  const parent = await stat(dir);
+  if (parent && !parent.isDirectory()) throw new Fault('LOCAL_IO', '输出路径不是普通目录。');
+  const path = join(dir, STATE_FILE);
+  const info = await stat(path);
+  if (!info) {
+    if (!account) throw new Fault('NOT_FOUND', '当前目录没有拉取记录。');
+    return { version: 1, account, entries: {} };
+  }
+  if (!info.isFile() || info.size > 64 * 1024 * 1024) throw new Fault('CONFLICT', '本地状态文件异常。');
+  const raw = await readFile(path, 'utf8');
+  let state: State;
+  try {
+    state = JSON.parse(raw);
+    if (
+      state.version !== 1 ||
+      !/^[a-f0-9]{20}$/.test(state.account) ||
+      !state.entries ||
+      typeof state.entries !== 'object' ||
+      Array.isArray(state.entries)
+    )
+      throw new Error();
+    for (const [key, row] of Object.entries(state.entries)) {
+      if (
+        !/^(note|recording|transcript):[\w.:-]{1,256}$/.test(key) ||
+        !digest.test(row.version) ||
+        (row.info !== undefined && (!row.info || typeof row.info !== 'object' || Array.isArray(row.info))) ||
+        !validFile(row.main, false) ||
+        !Array.isArray(row.assets) ||
+        !row.assets.every((asset) => validFile(asset, true))
+      )
+        throw new Error();
+    }
+  } catch {
+    throw new Fault('CONFLICT', '本地拉取记录损坏或版本不兼容，已停止。请备份后检查状态文件。');
+  }
+  if (account && state.account !== account)
+    throw new Fault('ACCOUNT_MISMATCH', '输出目录属于另一个 vivo 账号，请换一个目录。');
+  return state;
+}
+
+export async function saveState(dir: string, state: State) {
+  await atomicJson(join(dir, STATE_FILE), state);
+}
+
+export async function checkAssetsDir(dir: string) {
+  const info = await stat(join(dir, 'assets'));
+  if (info && !info.isDirectory()) throw new Fault('LOCAL_IO', '附件目录不能是文件或符号链接。');
+}
+
+export async function verify(output: string) {
+  const dir = resolve(output);
+  if (!(await stat(dir))?.isDirectory()) throw new Fault('NOT_FOUND', '验证目录不存在或不是普通目录。');
+  return locked(dir, async () => {
+    const state = await loadState(dir);
+    await checkAssetsDir(dir);
+    const issues: { key: string; file: string; reason: 'missing' | 'changed' }[] = [];
+    let checked = 0;
+    for (const [key, item] of Object.entries(state.entries)) {
+      for (const file of [item.main, ...item.assets]) {
+        const result = await inspect(dir, file);
+        if (result !== 'ok') issues.push({ key, file: join(dir, file.path), reason: result });
+        checked++;
+      }
+    }
+    return { outputDir: dir, checked, valid: checked - issues.length, issues };
+  });
+}
+
+// A downstream agent can reconstruct its queue after a missed notification
+// without forcing a second cloud download.
+export async function localFiles(output: string) {
+  const dir = resolve(output);
+  const state = await loadState(dir);
+  await checkAssetsDir(dir);
+  const files = [];
+  for (const [key, item] of Object.entries(state.entries)) {
+    const separator = key.indexOf(':');
+    const file = join(dir, item.main.path);
+    files.push({
+      ...(item.info ? localInfo(item.info) : {}),
+      kind: key.slice(0, separator),
+      id: key.slice(separator + 1),
+      file,
+      bytes: item.main.bytes,
+      sha256: item.main.sha256,
+      present: (await stat(file))?.isFile() ?? false,
+      assets: item.assets.map((asset) => join(dir, asset.path)),
+    });
+  }
+  return files;
+}
+
+export async function localDirs(output: string) {
+  const root = resolve(output);
+  if (!(await stat(root))?.isDirectory()) throw new Fault('NOT_FOUND', '本地输出目录不存在。');
+  if (await stat(join(root, STATE_FILE))) return [root];
+  const dirs = [];
+  for (const name of ['recordings', 'notes']) {
+    const dir = join(root, name);
+    if ((await stat(dir))?.isDirectory() && (await stat(join(dir, STATE_FILE)))) dirs.push(dir);
+  }
+  if (!dirs.length) throw new Fault('NOT_FOUND', '未找到本地拉取记录。');
+  return dirs;
+}
