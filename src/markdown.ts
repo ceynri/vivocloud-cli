@@ -160,6 +160,13 @@ export function markdown(doc: NoteDocument, paths = new Map<string, string>()) {
   return { markdown: body.trim(), warnings: [...warnings] };
 }
 
+export function noteMarkdown(doc: NoteDocument, title: string, paths: Map<string, string>) {
+  const { markdown: body, warnings } = markdown(doc, paths);
+  if (!body && !title) throw new Fault('UNSUPPORTED', '未取得可导出的文字或附件。');
+  const content = (title ? '# ' + literal(title) + '\n\n' : '') + body + '\n';
+  return { content, warnings };
+}
+
 function stamp(ms: number) {
   const seconds = Math.floor(ms / 1000);
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]

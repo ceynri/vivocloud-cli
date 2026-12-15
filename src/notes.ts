@@ -46,9 +46,9 @@ function belongs(client: Reader, row: Row) {
     throw new Fault('ACCOUNT_MISMATCH', '原子笔记数据不属于当前登录账号。');
   }
 }
-function parseEntry(client: Reader, row: Row, names: Map<string, string>): NoteEntry {
+function parseEntry(client: Reader, row: Row, names: Map<string, string>, trash = false): NoteEntry {
   belongs(client, row);
-  if (row.deleted !== 1) throw new Fault('INCOMPLETE', '笔记在读取时被移除，请重试。');
+  if (row.deleted !== (trash ? 0 : 1)) throw new Fault('INCOMPLETE', '笔记状态发生变化，请重试。');
   const encrypted = row.encryptType != null && row.encryptType !== 0;
   const digest = encrypted ? '' : text(row.contentDigest);
   const folderId = text(row.noteBookGuid);
@@ -72,6 +72,29 @@ function parseEntry(client: Reader, row: Row, names: Map<string, string>): NoteE
     hasResources: Array.isArray(row.resources) ? row.resources.length > 0 : !!row.resources,
     version: sha256(JSON.stringify([info, revision, row.contentUpdateTime, row.attrUpdateTime, digest])),
   };
+}
+
+export async function trashedNotes(client: Reader): Promise<NoteEntry[]> {
+  let beforeUsn = Number.MAX_SAFE_INTEGER;
+  const result = new Map<string, NoteEntry>();
+  const names = new Map<string, string>();
+  for (let page = 0; page < 10000; page++) {
+    const data = object(
+      await client.note('service/getRecentlyDeleted/v2', { type: 0, maxEntries: 20, beforeUsn }),
+      '笔记回收站',
+    );
+    const batch = rows(data.notes, '笔记回收站');
+    for (const row of batch) {
+      const entry = parseEntry(client, row, names, true);
+      if (result.has(entry.info.id)) throw new Fault('INCOMPLETE', '回收站分页重复。');
+      result.set(entry.info.id, entry);
+    }
+    if (batch.length < 20) return [...result.values()];
+    const next = Number(batch.at(-1)?.updateSequenceNum);
+    if (!Number.isSafeInteger(next) || next < 0 || next >= beforeUsn) break;
+    beforeUsn = next;
+  }
+  throw new Fault('INCOMPLETE', '回收站分页不完整，已停止。');
 }
 
 export async function notes(client: Reader): Promise<NoteEntry[]> {

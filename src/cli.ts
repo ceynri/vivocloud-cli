@@ -13,6 +13,7 @@ import { pullNotes, pullRecordings, sync } from './pull.js';
 import { recordings, hasText } from './recordings.js';
 import { SessionStore } from './session.js';
 import { inbox, localDirs, localFiles, verify } from './state.js';
+import { recycle, trashList } from './trash.js';
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const json = process.argv.slice(2).includes('--json');
@@ -20,7 +21,7 @@ const store = new SessionStore();
 const program = new Command()
   .name('vivocloud')
   .version(version)
-  .description('只读拉取 vivo 云端录音、已有转写和原子笔记。')
+  .description('拉取 vivo 云端录音、已有转写和原子笔记，管理云端回收站。')
   .option('--json', '输出单个 JSON 对象，供 Agent 和脚本使用')
   .exitOverride()
   .configureOutput({ writeErr: () => {} });
@@ -309,6 +310,60 @@ output(program.command('verify').description('离线核对本地文件大小和 
     );
   },
 );
+
+for (const [group, kind, dir] of [
+  [rec, 'recording', recDir],
+  [note, 'note', noteDir],
+] as const) {
+  group
+    .command('trash')
+    .description('列出云端回收站')
+    .action(async () => {
+      const items = await store.use((client) => trashList(client, kind));
+      print(items, () => listing(items, (i) => i.id + '  ' + line(i.title)));
+    });
+  for (const restore of [false, true]) {
+    const action = restore ? 'restore' : 'delete';
+    const label = restore ? '恢复' : '移入回收站';
+    const command = group
+      .command(action + ' <ids...>')
+      .description(label + '，默认预演，执行后会影响其他同步设备')
+      .option('--dry-run', '仅预演，不修改云端')
+      .option('--confirm <确认码>', '使用本次预演返回的确认码执行');
+    if (!restore)
+      command.option('-o, --output <目录>', '已归档的' + (kind === 'note' ? '笔记' : '录音') + '子目录');
+    command.action(async (ids: string[], flags: { output?: string; dryRun?: boolean; confirm?: string }) => {
+      const report = await store.use((client) =>
+        recycle(client, kind, restore, ids, {
+          dir: flags.output || dir,
+          dryRun: flags.dryRun,
+          confirm: flags.confirm,
+        }),
+      );
+      outcome(
+        json,
+        report,
+        () =>
+          [
+            (report.dryRun ? '预演，未修改云端。计划' : '已确认') +
+              label +
+              ' ' +
+              report.items.length +
+              ' 项。',
+            ...report.items.map((i) => i.id + '  ' + line(i.title)),
+            ...(report.failed ?? []).map((i) => i.id + '  ' + i.error),
+            ...(report.dryRun
+              ? [
+                  '将影响其他同步设备。核对后去掉 --dry-run，在同一命令末尾加 --confirm ' +
+                    report.confirmation,
+                ]
+              : []),
+          ].join('\n'),
+        !!report.failed?.length,
+      );
+    });
+  }
+}
 
 try {
   if (process.argv.length === 2) program.outputHelp();

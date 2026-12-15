@@ -55,6 +55,24 @@ test('CLI scopes bulk pulls to ordinary recordings and filters with aliases', as
   assert.equal(run(['rec', 'pull']).data.pulled.length, 1);
   assert.equal(run(['rec', 'pull', '--type', 'all']).data.pulled[0].id, 'call');
 });
+test('trash CLI previews by default, rejects stale confirmations and exposes no purge command', async (t) => {
+  const run = await cli(t);
+  run(['sync']);
+  for (const [kind, id] of [
+    ['note', 'sample'],
+    ['rec', 'one'],
+  ] as const) {
+    const plan = run([kind, 'delete', id]).data;
+    assert.equal(plan.dryRun, true);
+    assert.equal(plan.items[0].id, id);
+    assert.equal(run([kind, 'delete', id, '--dry-run']).data.confirmation, plan.confirmation);
+    assert.equal(run([kind, 'delete', id, '--confirm', 'wrong'], 1).code, 'CONFLICT');
+    assert.equal(run([kind, 'purge', id], 1).code, 'USAGE');
+  }
+  assert.equal(run(['note', 'trash']).data[0].id, 'old');
+  assert.equal(run(['note', 'restore', 'old']).data.dryRun, true);
+  assert.deepEqual(run(['rec', 'trash']).data, []);
+});
 test('single note and text search commands return content, never transport values', async (t) => {
   const run = await cli(t);
   assert.equal(run(['note', 'search', '摘要']).data[0].id, 'sample');

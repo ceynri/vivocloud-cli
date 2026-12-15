@@ -18,6 +18,7 @@ export type ErrorCode =
   | 'USAGE'
   | 'LOCAL_IO'
   | 'CONFLICT'
+  | 'UNCONFIRMED'
   | 'ABORTED'
   | 'INTERNAL';
 

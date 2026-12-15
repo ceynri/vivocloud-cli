@@ -28,6 +28,8 @@ export interface Segment {
   background: boolean;
 }
 export interface AudioEntry {
+  cloudVersion?: string;
+  inRecycle?: boolean;
   info: Recording;
   version: string;
   ref?: FileRef;
@@ -168,10 +170,19 @@ export function parseRecording(row: Row): AudioEntry {
   };
   // Title edits or cloud ASR updates should not cause the same audio to be ingested twice.
   const version = sha256(JSON.stringify([guid, ref?.metaId, bytes, ref?.md5]));
-  return { info, version, ref, transcript: { segments, arranged, summary } };
+  return {
+    info,
+    version,
+    ref,
+    cloudVersion: text(row.cloudVersion),
+    inRecycle: [0, 1, '0', '1'].includes(row.inRecycle as number | string)
+      ? Number(row.inRecycle) === 1
+      : undefined,
+    transcript: { segments, arranged, summary },
+  };
 }
 
-export async function recordings(client: Reader): Promise<AudioEntry[]> {
+export async function recordings(client: Reader, trash = false): Promise<AudioEntry[]> {
   const mapping = await client.recorder('pullmapping', { cloudMaxVersion: 0 });
   const { live, deleted } = parts(mapping);
   if (mapping.afterCount != null && Number(mapping.afterCount) > live.length + deleted.length) {
@@ -181,7 +192,7 @@ export async function recordings(client: Reader): Promise<AudioEntry[]> {
   const removed = new Set(deleted.map((row) => id(row.guid, '录音删除项')));
   for (const row of live) {
     const key = id(row.guid, '录音目录');
-    if (removed.has(key) || Number(row.status) === 3 || Number(row.inRecycle) === 1) continue;
+    if (removed.has(key) || Number(row.status) === 3 || (Number(row.inRecycle) === 1) !== trash) continue;
     if (active.has(key)) throw new Fault('INCOMPLETE', '录音目录有重复标识，请稍后重试。');
     active.set(key, row);
   }
@@ -198,7 +209,7 @@ export async function recordings(client: Reader): Promise<AudioEntry[]> {
         !pending.delete(key) ||
         !row.moduleData ||
         Number(row.status) === 3 ||
-        Number(row.inRecycle) === 1
+        (row.inRecycle != null && (Number(row.inRecycle) === 1) !== trash)
       ) {
         throw new Fault('INCOMPLETE', '录音详情与目录不一致，请重试。');
       }

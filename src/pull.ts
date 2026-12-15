@@ -3,7 +3,7 @@ import { Fault, failure, sha256 } from './core.js';
 import { attachmentExt, download, writeText, type Artifact, type Written } from './files.js';
 import type { Reader } from './http.js';
 import { ensureDir, locked, stat } from './local.js';
-import { literal, markdown, transcriptMarkdown } from './markdown.js';
+import { noteMarkdown, transcriptMarkdown } from './markdown.js';
 import { notes, readNote, unavailableNote, type NoteEntry } from './notes.js';
 import { hasText, recordings, type AudioEntry } from './recordings.js';
 import type { makeFilter } from './filters.js';
@@ -120,9 +120,7 @@ function noteJob(client: Reader, item: NoteEntry): Work {
         paths.set(resource.id, path);
         assets.push({ path, sha256: saved.sha256, bytes: saved.bytes });
       }
-      const { markdown: body, warnings } = markdown(doc, paths);
-      if (!body && !title) throw new Fault('UNSUPPORTED', '未取得可导出的文字或附件。');
-      const content = (title ? '# ' + literal(title) + '\n\n' : '') + body + '\n';
+      const { content, warnings } = noteMarkdown(doc, title, paths);
       const stem = (title || '原子笔记') + '--' + sha256(id).slice(0, 10);
       const main = await writeText(dir, id, stem, content);
       return { main, assets, warnings };

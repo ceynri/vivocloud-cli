@@ -9,6 +9,8 @@ export const ACCOUNT = '/note-api/account/getUserCookie';
 const USER = '/note-api/account/getUserInfo';
 const META = '/clouddisk-api/api/suite/web/meta/';
 type NoteRoute =
+  | 'sync/getSyncState'
+  | 'service/getRecentlyDeleted/v2'
   | 'statistics/note'
   | 'noteBook/getList'
   | 'note/getAllNote/v2'
@@ -98,7 +100,7 @@ export class Vivo implements Reader {
     return fingerprint;
   }
 
-  async #api(path: string, data?: Row, encrypted = false): Promise<unknown> {
+  async #api(path: string, data?: Row, encrypted = false, mutation = false): Promise<unknown> {
     const url = ORIGIN + path;
     const codec = encrypted ? new NoteEnvelope() : undefined;
     const body = data ? JSON.stringify(codec ? { jvq_param: codec.encode(data) } : data) : undefined;
@@ -141,13 +143,15 @@ export class Vivo implements Reader {
         const raw = await readBody(result);
         if (/^\s*</.test(raw)) throw needsLogin();
         const wrapper = object(parseJson(raw, where), where);
+        if (mutation && (wrapper.code === 0 || (wrapper.code == null && wrapper.status === 200))) return;
         return dataOf(
           codec && typeof wrapper.jvq_response === 'string' ? codec.decode(wrapper.jvq_response) : wrapper,
           where,
         );
       } catch (error) {
         const fault = error instanceof Fault ? error : new Fault('NETWORK', where + ' 网络请求失败。');
-        if (attempt >= 2 || delay > 15000 || !['NETWORK', 'RATE_LIMITED'].includes(fault.code)) throw fault;
+        if (mutation || attempt >= 2 || delay > 15000 || !['NETWORK', 'RATE_LIMITED'].includes(fault.code))
+          throw fault;
         await this.pause(delay);
       }
     }
@@ -158,29 +162,61 @@ export class Vivo implements Reader {
     return this.#api('/note-api/' + route, data, route.endsWith('/v2'));
   }
 
-  async recorder(route: RecorderRoute, data: Row) {
+  async moveNotes(restore: boolean, ids: string[], lastUpdateCount: number) {
+    if (!this.#session) throw needsLogin();
+    if (!ids.length) throw new Fault('USAGE', '请指定笔记 ID。');
+    // In vivo's note protocol "delete" is permanent. Only "remove" moves to trash.
+    if (restore)
+      await this.#api(
+        '/note-api/service/recover',
+        { type: 0, lastUpdateCount, notes: ids, documents: [] },
+        false,
+        true,
+      );
+    else await this.#api('/note-api/note/expunge', { lastUpdateCount, delete: [], remove: ids }, false, true);
+  }
+
+  async moveRecordings(restore: boolean, opList: { guid: string; cloudVersion: string }[]) {
+    if (!opList.length) throw new Fault('USAGE', '请指定录音 ID。');
+    const route = restore ? 'restore' : 'totrash';
+    await this.#api(
+      '/recorder-api/suite/web/record/' + route,
+      this.#recordBody({
+        opList,
+        opAll: false,
+      }),
+      false,
+      true,
+    );
+  }
+
+  #recordBody(data: Row) {
     if (!this.#session) throw needsLogin();
     const { region, userId, openId, token } = this.#session;
+    return {
+      accountregion: region,
+      countrycode: region,
+      syncUri: 'SDK_RECORD',
+      openid: openId,
+      token,
+      uid: userId,
+      vaid: '',
+      emmcid: '',
+      av: '',
+      aaid: '',
+      imei: '',
+      sdkVer: '',
+      model: '',
+      appVersionName: '',
+      version: '',
+      an: '',
+      ...data,
+    };
+  }
+
+  async recorder(route: RecorderRoute, data: Row) {
     return object(
-      await this.#api('/recorder-api/suite/web/record/' + route, {
-        accountregion: region,
-        countrycode: region,
-        syncUri: 'SDK_RECORD',
-        openid: openId,
-        token,
-        uid: userId,
-        vaid: '',
-        emmcid: '',
-        av: '',
-        aaid: '',
-        imei: '',
-        sdkVer: '',
-        model: '',
-        appVersionName: '',
-        version: '',
-        an: '',
-        ...data,
-      }),
+      await this.#api('/recorder-api/suite/web/record/' + route, this.#recordBody(data)),
       '录音机',
     );
   }
