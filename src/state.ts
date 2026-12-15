@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { Fault, object } from './core.js';
+import { Fault, object, sha256 } from './core.js';
+import { allowedTypes } from './filters.js';
 import { inspect, type Artifact } from './files.js';
 import { atomicJson, locked, stat } from './local.js';
 import type { Recording } from './recordings.js';
@@ -25,7 +26,12 @@ export type Snapshot = {
   main: Artifact;
   assets: Artifact[];
   info?: LocalInfo;
+  warnings?: string[];
 };
+// Use the same identity for a live delivery and a later offline replay.
+export function contentHash(main: Artifact, assets: Artifact[]) {
+  return assets.length ? sha256(JSON.stringify([main.sha256, ...assets.map((a) => a.sha256)])) : main.sha256;
+}
 export type State = {
   version: 1;
   account: string;
@@ -83,6 +89,8 @@ export async function loadState(dir: string, account?: string): Promise<State> {
       if (
         !entryKey.test(key) ||
         !digest.test(row.version) ||
+        (row.warnings !== undefined &&
+          (!Array.isArray(row.warnings) || !row.warnings.every((w) => typeof w === 'string'))) ||
         (row.info !== undefined && (!row.info || typeof row.info !== 'object' || Array.isArray(row.info))) ||
         !validFile(row.main, false) ||
         !Array.isArray(row.assets) ||
@@ -107,23 +115,60 @@ export async function checkAssetsDir(dir: string) {
   if (info && !info.isDirectory()) throw new Fault('LOCAL_IO', '附件目录不能是文件或符号链接。');
 }
 
-export async function verify(output: string) {
+function describe(dir: string, key: string, item: Snapshot) {
+  const separator = key.indexOf(':');
+  return {
+    ...(item.info ? localInfo(item.info) : {}),
+    kind: key.slice(0, separator),
+    id: key.slice(separator + 1),
+    file: join(dir, item.main.path),
+    bytes: item.main.bytes,
+    sha256: item.main.sha256,
+    contentSha256: contentHash(item.main, item.assets),
+    assets: item.assets.map((asset) => join(dir, asset.path)),
+    warnings: item.warnings ?? [],
+  };
+}
+
+async function scan(output: string, types?: Set<string>) {
   const dir = resolve(output);
   if (!(await stat(dir))?.isDirectory()) throw new Fault('NOT_FOUND', '验证目录不存在或不是普通目录。');
   return locked(dir, async () => {
     const state = await loadState(dir);
     await checkAssetsDir(dir);
     const issues: { key: string; file: string; reason: 'missing' | 'changed' }[] = [];
+    const items = [];
     let checked = 0;
     for (const [key, item] of Object.entries(state.entries)) {
+      if (types && !key.startsWith('note:')) {
+        const type = item.info && 'type' in item.info ? item.info.type : 'unknown';
+        if (!types.has(type)) continue;
+      }
+      const before = issues.length;
       for (const file of [item.main, ...item.assets]) {
         const result = await inspect(dir, file);
         if (result !== 'ok') issues.push({ key, file: join(dir, file.path), reason: result });
         checked++;
       }
+      if (types && before === issues.length) items.push(describe(dir, key, item));
     }
-    return { outputDir: dir, checked, valid: checked - issues.length, issues };
+    return { outputDir: dir, checked, valid: checked - issues.length, issues, items };
   });
+}
+
+export async function verify(output: string) {
+  const { outputDir, checked, valid, issues } = await scan(output);
+  return { outputDir, checked, valid, issues };
+}
+
+export async function inbox(output: string, type = 'recorder') {
+  const types = allowedTypes(type);
+  const dirs = await localDirs(output);
+  const results = await Promise.all(dirs.map((dir) => scan(dir, types)));
+  const all = results.flatMap((r) => r.items);
+  const texts = new Set(all.filter((item) => item.kind === 'transcript').map((item) => item.id));
+  const items = all.filter((item) => item.kind !== 'recording' || !texts.has(item.id));
+  return { items, issues: results.flatMap((r) => r.issues) };
 }
 
 // A downstream agent can reconstruct its queue after a missed notification
@@ -134,18 +179,8 @@ export async function localFiles(output: string) {
   await checkAssetsDir(dir);
   const files = [];
   for (const [key, item] of Object.entries(state.entries)) {
-    const separator = key.indexOf(':');
-    const file = join(dir, item.main.path);
-    files.push({
-      ...(item.info ? localInfo(item.info) : {}),
-      kind: key.slice(0, separator),
-      id: key.slice(separator + 1),
-      file,
-      bytes: item.main.bytes,
-      sha256: item.main.sha256,
-      present: (await stat(file))?.isFile() ?? false,
-      assets: item.assets.map((asset) => join(dir, asset.path)),
-    });
+    const row = describe(dir, key, item);
+    files.push({ ...row, present: (await stat(row.file))?.isFile() ?? false });
   }
   return files;
 }

@@ -89,6 +89,16 @@ test('sync, partial failure, incremental resume and offline verification have st
   const files = run(['files']).data;
   assert.ok(files.length >= 3);
   assert.equal(run(['verify']).data.issues.length, 0);
-  await writeFile(files[0].file, 'changed');
+  assert.deepEqual(
+    run(['inbox'])
+      .data.items.map((i: { kind: string; id: string }) => i.kind + ':' + i.id)
+      .sort(),
+    ['note:sample', 'transcript:missing', 'transcript:one'],
+  );
+  const audio = files.find((item: { kind: string }) => item.kind === 'recording');
+  await writeFile(audio.file, 'changed');
   assert.equal(run(['verify'], 2).data.issues[0].reason, 'changed');
+  const partial = run(['inbox'], 2).data;
+  assert.deepEqual(partial.issues, [{ key: 'recording:one', reason: 'changed', file: audio.file }]);
+  assert.equal(partial.items.length, 3);
 });

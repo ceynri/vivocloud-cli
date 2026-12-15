@@ -44,17 +44,20 @@ export function positiveInt(value: string, option: string) {
     throw new Fault('USAGE', option + ' 必须是正整数。');
   return n;
 }
+export function allowedTypes(type: string) {
+  const allowed = type === 'all' ? recordingTypes : type.split(',').map((s) => s.trim());
+  if (!allowed.every((t) => recordingTypes.some((r) => r === t))) {
+    throw new Fault('USAGE', '录音类型支持 recorder、phonecall、app、unknown 或 all。');
+  }
+  return new Set<string>(allowed);
+}
 export function makeFilter(options: Filters, defaultType = 'all', now = Date.now()) {
   const since = options.since != null ? dateBound(options.since, false, now) : null;
   const until = options.until != null ? dateBound(options.until, true, now) : null;
   if (since != null && until != null && until < since) throw new Fault('USAGE', '结束时间不能早于开始时间。');
   const during = (time: number | null) =>
     (since == null || (time != null && time >= since)) && (until == null || (time != null && time <= until));
-  const type = options.type ?? defaultType;
-  const allowed = type === 'all' ? recordingTypes : type.split(',').map((s) => s.trim());
-  if (!allowed.every((t) => recordingTypes.some((r) => r === t))) {
-    throw new Fault('USAGE', '录音类型支持 recorder、phonecall、app、unknown 或 all。');
-  }
+  const allowed = allowedTypes(options.type ?? defaultType);
   const query = options.query?.trim().toLocaleLowerCase() || '';
   const contains = (s: string) => s.toLocaleLowerCase().includes(query);
   return {
@@ -63,7 +66,7 @@ export function makeFilter(options: Filters, defaultType = 'all', now = Date.now
       const { info, transcript } = entry;
       return (
         during(info.recordedAt) &&
-        allowed.some((t) => t === info.type) &&
+        allowed.has(info.type) &&
         (!query ||
           contains(info.title) ||
           (!!options.text &&

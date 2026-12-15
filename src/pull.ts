@@ -9,6 +9,7 @@ import { hasText, recordings, type AudioEntry } from './recordings.js';
 import type { makeFilter } from './filters.js';
 import {
   checkAssetsDir,
+  contentHash,
   layout,
   loadState,
   localInfo,
@@ -38,6 +39,7 @@ type Saved = Plan & {
   file: string;
   relativePath: string;
   sha256: string;
+  contentSha256: string;
   bytes: number;
   existing: boolean;
   assets: string[];
@@ -213,7 +215,13 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
           if (deferred.delete(key)) state.retry = Object.fromEntries(deferred);
           const { existing, ...artifact } = main;
           const previous = state.entries[key];
-          state.entries[key] = { version: job.version, main: artifact, assets, info: localInfo(job.info) };
+          state.entries[key] = {
+            version: job.version,
+            main: artifact,
+            assets,
+            info: localInfo(job.info),
+            warnings,
+          };
           try {
             await saveState(dir, state);
             refreshed = false;
@@ -232,6 +240,7 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
             relativePath: main.path,
             bytes: main.bytes,
             sha256: main.sha256,
+            contentSha256: contentHash(main, assets),
             existing,
             assets: assets.map((a) => join(dir, a.path)),
             warnings,

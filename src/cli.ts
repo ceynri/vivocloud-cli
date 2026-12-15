@@ -12,7 +12,7 @@ import { date, line, listing, outcome, printReport } from './output.js';
 import { pullNotes, pullRecordings, sync } from './pull.js';
 import { recordings, hasText } from './recordings.js';
 import { SessionStore } from './session.js';
-import { localDirs, localFiles, verify } from './state.js';
+import { inbox, localDirs, localFiles, verify } from './state.js';
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const json = process.argv.slice(2).includes('--json');
@@ -264,6 +264,26 @@ typeFlag(
       ),
     );
   });
+typeFlag(
+  output(program.command('inbox').description('离线校验并列出可处理的笔记和录音，同一录音优先文字')),
+  true,
+).action(async (flags: ExportFlags) => {
+  const result = await inbox(flags.output || base, flags.type);
+  outcome(
+    json,
+    result,
+    () =>
+      [
+        ...result.items.flatMap((item) => [
+          item.kind + '  ' + line(item.file),
+          ...item.warnings.map((w) => '  提示 ' + line(w)),
+        ]),
+        ...result.issues.map((i) => i.reason + '  ' + line(i.file)),
+        '可处理 ' + result.items.length + ' 项，校验异常 ' + result.issues.length + ' 个文件。',
+      ].join('\n'),
+    !!result.issues.length,
+  );
+});
 output(program.command('files').description('离线列出最新本地文件，供 Agent 重新取用')).action(
   async (flags: ExportFlags) => {
     const dirs = await localDirs(flags.output || base);
