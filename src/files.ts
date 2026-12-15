@@ -56,7 +56,9 @@ async function publish(
 ): Promise<Written> {
   if (!/^[a-z0-9.]{1,24}$/i.test(ext)) throw new Fault('LOCAL_IO', '不安全的文件扩展名。');
   const stem = safeStem(name);
-  const suffix = sha256(key).slice(0, 10);
+  // Content-addressed suffixes keep the number of probes bounded even for
+  // a daily note with years of revisions. Never replace a local edit.
+  const suffix = sha256(key + ':' + digest).slice(0, 16);
   for (let round = 0; round < 100; round++) {
     const tail = round === 0 ? '' : '--' + suffix + (round > 1 ? '-' + round : '');
     const relative = stem + tail + '.' + ext;

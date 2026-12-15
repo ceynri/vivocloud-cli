@@ -7,7 +7,15 @@ import { literal, markdown, transcriptMarkdown } from './markdown.js';
 import { notes, readNote, unavailableNote, type NoteEntry } from './notes.js';
 import { hasText, recordings, type AudioEntry } from './recordings.js';
 import type { makeFilter } from './filters.js';
-import { checkAssetsDir, loadState, localInfo, saveState, type Kind, type Snapshot } from './state.js';
+import {
+  checkAssetsDir,
+  layout,
+  loadState,
+  localInfo,
+  saveState,
+  type Kind,
+  type Snapshot,
+} from './state.js';
 
 type Work = {
   kind: Kind;
@@ -130,6 +138,8 @@ async function pending(item: Work, old: Snapshot | undefined, dir: string, optio
   return false;
 }
 
+const retryKey = (job: Work) => job.kind + ':' + job.id;
+
 async function batch(client: Reader, groups: Work[][], options: PullOptions, separateText: boolean) {
   const dir = resolve(options.output);
   const report: Report = {
@@ -143,10 +153,26 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
     failed: [],
   };
   const run = async () => {
+    const initialized = (await layout(dir, 'leaf')).length > 0;
     const state = await loadState(dir, client.account.fingerprint);
     await checkAssetsDir(dir);
+    // For limited runs, give an untried version a turn before retrying a failed
+    // one. Repeated failures rotate to the back. Keep the per-call limit intact.
+    const deferred = new Map(Object.entries(state.retry ?? {}));
+    if (options.limit && !options.force && deferred.size) {
+      const rank = new Map([...deferred.keys()].map((key, i) => [key, i + 1]));
+      const priority = (group: Work[]) =>
+        Math.max(
+          ...group.map((job) => {
+            const key = retryKey(job);
+            return deferred.get(key) === job.version ? rank.get(key)! : 0;
+          }),
+        );
+      const order = new Map(groups.map((group) => [group, priority(group)]));
+      groups.sort((a, b) => order.get(a)! - order.get(b)!);
+    }
     let selected = 0;
-    let refreshed = false;
+    let refreshed = !initialized && !options.dryRun;
     for (const group of groups) {
       const jobs = [];
       for (const job of group) {
@@ -181,9 +207,10 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
           report.planned.push({ kind, id, title });
           continue;
         }
-        const key = kind + ':' + id;
+        const key = retryKey(job);
         try {
           const { main, assets = [], warnings = [] } = await job.perform(dir);
+          if (deferred.delete(key)) state.retry = Object.fromEntries(deferred);
           const { existing, ...artifact } = main;
           const previous = state.entries[key];
           state.entries[key] = { version: job.version, main: artifact, assets, info: localInfo(job.info) };
@@ -218,6 +245,12 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
             )
           )
             return report;
+          if (options.limit) {
+            deferred.delete(key);
+            deferred.set(key, job.version);
+            state.retry = Object.fromEntries(deferred);
+            refreshed = true;
+          }
         }
       }
     }
@@ -263,9 +296,11 @@ export async function sync(
 ) {
   const root = resolve(options.output);
   const run = async () => {
+    await layout(root, 'archive');
     // Check both directories before writing the first file. This matters when
     // the destination has existing notes from another account but no recordings.
     for (const name of ['recordings', 'notes']) {
+      await layout(join(root, name), 'leaf');
       await loadState(join(root, name), client.account.fingerprint);
     }
     return syncDirs(client, root, options, filter, includeText);
@@ -307,7 +342,8 @@ async function syncDirs(
             );
     } catch (error) {
       const problem = failure(error);
-      if (problem.code === 'AUTH_REQUIRED' && !merged.pulled.length) throw error;
+      if (problem.code === 'AUTH_REQUIRED' && !merged.pulled.length && !merged.transcripts.length)
+        throw error;
       merged.failed.push({ kind, id: '', title: '', ...problem });
       if (['ACCOUNT_MISMATCH', 'AUTH_REQUIRED', 'RATE_LIMITED'].includes(problem.code)) break;
       continue;

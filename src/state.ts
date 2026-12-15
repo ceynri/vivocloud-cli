@@ -8,6 +8,7 @@ import type { Note } from './notes.js';
 
 const STATE_FILE = '.vivocloud-state.json';
 const digest = /^[a-f0-9]{64}$/;
+const entryKey = /^(note|recording|transcript):[\w.:-]{1,256}$/;
 export type Kind = 'recording' | 'transcript' | 'note';
 type LocalInfo =
   Pick<Recording, 'type' | 'duration' | 'recordedAt' | 'timeSource'> | Pick<Note, 'createdAt' | 'updatedAt'>;
@@ -25,7 +26,12 @@ export type Snapshot = {
   assets: Artifact[];
   info?: LocalInfo;
 };
-export type State = { version: 1; account: string; entries: Record<string, Snapshot> };
+export type State = {
+  version: 1;
+  account: string;
+  entries: Record<string, Snapshot>;
+  retry?: Record<string, string>;
+};
 
 function validFile(value: unknown, attachment: boolean) {
   const file = object(value, '本地状态文件');
@@ -61,6 +67,13 @@ export async function loadState(dir: string, account?: string): Promise<State> {
     if (
       state.version !== 1 ||
       !/^[a-f0-9]{20}$/.test(state.account) ||
+      (state.retry !== undefined &&
+        (!state.retry ||
+          typeof state.retry !== 'object' ||
+          Array.isArray(state.retry) ||
+          !Object.entries(state.retry).every(
+            ([key, version]) => entryKey.test(key) && typeof version === 'string' && digest.test(version),
+          ))) ||
       !state.entries ||
       typeof state.entries !== 'object' ||
       Array.isArray(state.entries)
@@ -68,7 +81,7 @@ export async function loadState(dir: string, account?: string): Promise<State> {
       throw new Error();
     for (const [key, row] of Object.entries(state.entries)) {
       if (
-        !/^(note|recording|transcript):[\w.:-]{1,256}$/.test(key) ||
+        !entryKey.test(key) ||
         !digest.test(row.version) ||
         (row.info !== undefined && (!row.info || typeof row.info !== 'object' || Array.isArray(row.info))) ||
         !validFile(row.main, false) ||
@@ -137,15 +150,33 @@ export async function localFiles(output: string) {
   return files;
 }
 
-export async function localDirs(output: string) {
-  const root = resolve(output);
-  if (!(await stat(root))?.isDirectory()) throw new Fault('NOT_FOUND', '本地输出目录不存在。');
-  if (await stat(join(root, STATE_FILE))) return [root];
+// A leaf is written by rec pull / note export. A sync archive owns two leaves.
+// A legacy mix must never silently omit files or start a second download.
+export async function layout(root: string, expected?: 'leaf' | 'archive') {
+  const info = await stat(root);
+  if (info && !info.isDirectory()) throw new Fault('LOCAL_IO', '输出目录不能是文件或符号链接。');
+  const direct = !!(await stat(join(root, STATE_FILE)));
   const dirs = [];
   for (const name of ['recordings', 'notes']) {
     const dir = join(root, name);
     if ((await stat(dir))?.isDirectory() && (await stat(join(dir, STATE_FILE)))) dirs.push(dir);
   }
+  if (direct && dirs.length)
+    throw new Fault('CONFLICT', '根目录与子目录都含拉取记录。请先备份，分开两套目录后再处理。');
+  if (expected === 'leaf' && dirs.length)
+    throw new Fault('CONFLICT', '这是同步根目录。单独导出时请指定 recordings 或 notes 子目录。');
+  if (expected === 'archive' && direct)
+    throw new Fault('CONFLICT', '这是单项导出目录。请改用独立的同步根目录。');
+  return direct ? [root] : dirs;
+}
+
+export async function localDirs(output: string) {
+  const dirs = await layout(resolve(output));
   if (!dirs.length) throw new Fault('NOT_FOUND', '未找到本地拉取记录。');
+  if (dirs.length > 1) {
+    const accounts = await Promise.all(dirs.map(async (dir) => (await loadState(dir)).account));
+    if (new Set(accounts).size !== 1)
+      throw new Fault('ACCOUNT_MISMATCH', '两个子目录属于不同账号，请分别指定子目录。');
+  }
   return dirs;
 }
