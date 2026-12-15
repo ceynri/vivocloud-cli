@@ -1,6 +1,6 @@
 {
   "name": "vivocloud-cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Read-only vivo Cloud CLI for local recordings, Atomic Notes, and agent workflows",
   "type": "module",
@@ -10,9 +10,11 @@
   "files": [
     "dist/*.js",
     "README.md",
+    "CHANGELOG.md",
     "NOTICE",
     "docs/*.md",
-    "skills/vivocloud/SKILL.md"
+    "skills/vivocloud/SKILL.md",
+    "skills/vivocloud/references/*.md"
   ],
   "engines": {
     "node": ">=22.14"
@@ -23,6 +25,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "test": "node --import tsx/esm --test tests/*.test.ts",
     "test:live": "node --import tsx/esm --test tests/live.ts",
+    "test:package": "pnpm build && node --import tsx/esm --test tests/package.ts",
     "format": "prettier --write src tests package.json tsconfig*.json",
     "format:check": "prettier --check src tests package.json tsconfig*.json",
     "check": "pnpm format:check && pnpm typecheck && pnpm test && pnpm build",

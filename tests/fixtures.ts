@@ -2,6 +2,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
+import { CookieJar } from 'tough-cookie';
+import { SessionStore } from '../src/session.js';
+import { ORIGIN } from '../src/http.js';
+import { sha256 } from '../src/core.js';
 import type { Reader } from '../src/http.js';
 import type { Row } from '../src/core.js';
 import { parseRecording } from '../src/recordings.js';
@@ -10,6 +14,11 @@ export async function temp(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'vivocloud-tests-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
+}
+export async function mockSession(home: string) {
+  const jar = new CookieJar();
+  jar.setCookieSync('sample=fake-cookie; Path=/; Secure', ORIGIN);
+  await new SessionStore(home).save(sha256('vivocloud:cn:42').slice(0, 20), jar);
 }
 export const fakeAudio = Buffer.from('\0\0\0\x18ftypM4A \0\0\0\0M4A isomTEST', 'binary');
 export function mockClient(overrides: Partial<Reader> = {}): Reader {

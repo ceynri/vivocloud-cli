@@ -13,7 +13,7 @@ globalThis.fetch = async (url, opts) => {
   }
   if (path === '/note-api/account/getUserInfo') return success({ userId: '42' });
   if (path.endsWith('pullmapping')) {
-    const good = media('one', { title: '普通录音' });
+    const good = media('one', { title: '普通录音', mCreateTime: Date.now() - 86_400_000 });
     const phone = media('call', { title: '通话录音', category: 3 });
     const more = process.env.FIXTURE_ERROR ? [media('missing', {}, { metaList: [] })] : [];
     return success({ dataList: { addList: [good, phone, ...more] } });
@@ -25,7 +25,7 @@ globalThis.fetch = async (url, opts) => {
   if (path.endsWith('getStsToken.do')) return success({ stsToken: 'sample-grant' });
   if (path.endsWith('/download.do')) return new Response(fakeAudio);
   if (path.endsWith('statistics/note')) return success({ totalNotes: 1, encryptedNotes: 0 });
-  if (path.endsWith('noteBook/getList')) return success([]);
+  if (path.endsWith('noteBook/getList')) return success([{ guid: 'work', nameNew: '工作' }]);
   if (path.endsWith('note/getAllNote/v2')) return success({ notes: [note] });
   if (path.endsWith('note/getIncludeItem/v2')) return success(note);
   if (path.endsWith('note/getContent/v2')) return success('<p>离线示例</p>');

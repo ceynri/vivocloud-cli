@@ -1,93 +1,137 @@
 # vivocloud
 
-从 vivo 云端读取录音原文件、手机已有的转写和原子笔记，保存到本地，让脚本或 Agent 接着处理。只在登录时打开独立的 Chrome 窗口。登录完成后直接通过 HTTPS 拉取，无需安装 vivo 办公套件，无后台常驻服务。
+把 vivo 录音机的原音、手机已有的转写和原子笔记拉到本地，交给脚本或 Agent 处理。**只在扫码登录时打开 Chrome**，之后直接走 HTTPS。无需安装 vivo 办公套件，也没有常驻服务。
 
-本项目是独立的只读客户端。目前适配中国大陆账号的 [vivo 办公套件网页版](https://pc.vivo.com.cn/suite)。手机上先开启相应的云同步，确保网页版能看到要导出的资料。CLI 不上传、删除或修改云端资料。
+适配中国大陆账号的 [vivo 办公套件网页版](https://pc.vivo.com.cn/suite)。先在手机上开启对应的云同步，确认网页版能看到资料。CLI 只读访问云端。它不会新建转写、回写笔记或删除资料。
 
-## 使用
+## 第一次使用
 
-需要 Node.js 22.14 或更高版本。登录用电脑上已有的 Chrome，也可以通过 `VIVOCLOUD_BROWSER` 指定 Chromium 可执行文件。源码版在项目目录执行以下命令。
+需要 Node.js 22.14 或更高版本，登录时需要 Chrome 或 Chromium。项目按私有安装包和源码分发。以下示例适用于 macOS 和 Linux。
+
+**有本地安装包**时，将 `TGZ` 换成实际路径。安装到独立目录，依赖从当前 npm 源或缓存取得。
+
+```sh
+TGZ="/绝对路径/vivocloud-cli-0.2.0.tgz"
+APP="$HOME/.local/opt/vivocloud"
+npm install --prefix "$APP" --ignore-scripts --no-audit --no-fund --no-save "$TGZ"
+export VIVOCLOUD_ROOT="$APP/node_modules/vivocloud-cli"
+```
+
+**使用源码**时，在项目根目录构建。
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
-export PATH="$PWD/dist:$PATH"
+export VIVOCLOUD_ROOT="$PWD"
+```
+
+两种方式任选其一，然后在同一个终端继续。`vivocloud` 函数仅供当前 shell 简写。新终端或定时任务可直接用下面打印的绝对路径。
+
+```sh
+export VIVOCLOUD_CLI="$VIVOCLOUD_ROOT/dist/cli.js"
+printf '%s\n' "$VIVOCLOUD_CLI" "$VIVOCLOUD_ROOT/skills/vivocloud/SKILL.md"
+vivocloud() { node "$VIVOCLOUD_CLI" "$@"; }
+vivocloud --version
 vivocloud login
+vivocloud status
 vivocloud sync --dry-run
-vivocloud sync --json
+```
+
+用手机「设置 → vivo 账号」扫描官方网页二维码并确认。已有有效会话可跳过 `login`。预演会列出计划，第一次正式同步会接收全部普通录音、已有文字和可导出的原子笔记。想先试小批量，可在两条 `sync` 命令都加 `--limit 1`。
+
+确认范围后再运行以下命令。
+
+```sh
+vivocloud sync
 vivocloud verify
 ```
 
-使用本地 npm 安装包时，在一个空目录中运行以下命令。把安装包路径替换成本地的实际路径。
+成功时 `verify` 应报告 0 个异常。紧接着再跑 `sync --dry-run`，若云端没变化且上次已全部完成，应为 0 个计划文件。
+
+## 给 Agent 用
+
+将上面打印的 `SKILL.md` 路径交给 Agent，或将其所在的整个 `skills/vivocloud/` 目录作为本地 Skill 加载，保留 `references/`。随包使用时，Agent 可以从 Skill 的位置找到同一版本的 CLI。如果单独复制 Skill，请在 Agent 运行环境中将 `VIVOCLOUD_CLI` 设为刚才打印的绝对路径。升级时同时更新 CLI 和 Skill。
+
+可以直接让 Agent 读[操作入口](skills/vivocloud/SKILL.md)后尝试以下任务。
+
+- 「找过去七天普通录音里提到复盘的原话，给出录音标题和时间点。」见[录音机指南](skills/vivocloud/references/recording.md)。
+- 「把工作分组里关于项目计划的原子笔记导出为 Markdown，核对图片和附件。」见[笔记指南](skills/vivocloud/references/note.md)。
+- 「昨天同步后整理任务中断了，只用本地文件补处理，优先使用手机转写。」见[归档与恢复](skills/vivocloud/references/ingest.md)。
+
+| 使用时机 | 命令 | 从 JSON 里取什么 |
+| --- | --- | --- |
+| 日常接收增量 | `vivocloud sync --json` | `data.pulled` 是原音和笔记，`data.transcripts` 是录音文字 |
+| 上次处理被中断 | `vivocloud inbox --json` | `data.items` 是已校验的本地候选，同一录音优先文字 |
+| 需要所有原件路径 | `vivocloud files --json` | `data[]` 含各条目最新本地版本，`present` 只查主文件是否存在 |
+| 检查整个归档 | `vivocloud verify --json` | `data.issues` 列出缺失或已变更的主文件和附件 |
+
+后面三条命令可离线使用。`inbox` 每次返回当前候选，包含已处理过的材料。下游按账号和 `(kind, id, contentSha256)` 记完成状态。CLI 仅记录哪些文件已保存。**退出码 2 也要读取成功结果**。完整示例见 [Agent 调用约定](docs/agent.md)。
+
+## 录音机
+
+| 任务 | 命令 |
+| --- | --- |
+| 看最近的普通录音和文字覆盖情况 | `vivocloud rec list --type recorder --limit 10`、`vivocloud rec stats --type recorder` |
+| 搜标题和手机已有的文字 | `vivocloud rec search "复盘" --text --since 7d --type recorder --json` |
+| 核对单条详情、逐段转写、整理稿和摘要 | `vivocloud rec info <id> --json`、`vivocloud rec transcript <id> --json` |
+| 指定一条或多条，重新获取原音及文字 | `vivocloud rec download <id> --with-transcript` |
+| 增量下载普通录音原文件 | `vivocloud rec pull -o ./archive/recordings` |
+| 只导出已有文字，文件在 `data.pulled` | `vivocloud rec export-text --json` |
+
+`list`、`stats`、`search` 默认包括全部可见类型。`sync`、`inbox`、`rec pull` 和 `rec export-text` 默认只选 `recorder` 普通录音。通话用 `phonecall`，应用录音用 `app`，未分类用 `unknown`，多种类型用逗号连接。`--type all` 才在批量任务中选全部类型。指定 ID 时直接按 ID 处理。
+
+## 原子笔记
+
+| 任务 | 命令 |
+| --- | --- |
+| 看分组和最近修改的笔记 | `vivocloud note folders`、`vivocloud note list --since 7d` |
+| 查标题或云端摘要 | `vivocloud note search "计划" --folder "工作" --json` |
+| 读取 Markdown 或原始 HTML | `vivocloud note get <id>`、`vivocloud note get <id> --raw` |
+| 指定笔记导出正文与附件 | `vivocloud note export <id> -o ./archive/notes --json` |
+| 按分组增量导出 | `vivocloud note export --folder "工作" -o ./archive/notes --json` |
+
+`note search` 不检索全部正文。正文关键词需要在限定范围内读取 `note get`，或搜索本地导出的 Markdown。`note get` 只列附件信息，`note export` 才会保存附件。普通富文本支持常见标题、列表、待办、表格与可识别的媒体。加密笔记、手写或专有格式可能无法导出，外部媒体不会自动抓取。查看 `warnings` 和 `failed` 了解缺失内容。
+
+## 归档与恢复
+
+`sync -o` 指向归档根目录。单项命令的 `-o` 直接指向相应子目录。**共用归档时保持这两个层级**，混用会返回 `CONFLICT`。以下三条命令可以配合使用。
 
 ```sh
-npm install --ignore-scripts --no-audit --no-fund --no-save /path/to/vivocloud-cli-0.1.0.tgz
-export PATH="$PWD/node_modules/.bin:$PATH"
-vivocloud --version
+vivocloud sync -o ./archive
+vivocloud rec pull --with-transcript -o ./archive/recordings
+vivocloud note export -o ./archive/notes
 ```
-
-首次 `login` 时，在手机「设置 → vivo 账号」中扫描官方网页二维码并确认。窗口关闭后，`vivocloud status` 可以检查会话。后续命令不会自行弹出浏览器。会话失效时再运行一次 `login`。`logout` 仅清除本机 CLI 会话，保留原件和导出文件。
-
-## 常用任务
-
-| 要做的事 | 命令 |
-| --- | --- |
-| 一次接收普通录音、已有转写及原子笔记 | `vivocloud sync -o ./archive` |
-| 预览过去一周的增量 | `vivocloud sync --since 7d --dry-run --json` |
-| 查录音及已有文字 | `vivocloud rec search "复盘" --text --json` |
-| 只拉普通录音原文件 | `vivocloud rec pull -o ./recordings --type recorder` |
-| 只导出已有文字 | `vivocloud rec export-text --json` |
-| 读取单条带时间戳的转写 | `vivocloud rec transcript <id> --json` |
-| 指定录音并导出已有文字 | `vivocloud rec download <id> --with-transcript` |
-| 查看原子笔记、分组 | `vivocloud note list --json`、`vivocloud note folders` |
-| 查笔记标题或云端摘要 | `vivocloud note search "关键词"` |
-| 读取 Markdown 或原始 HTML | `vivocloud note get <id>`、`vivocloud note get <id> --raw` |
-| 增量导出笔记与附件 | `vivocloud note export -o ./notes --json` |
-| 离线找回已拉取文件 | `vivocloud files --json` |
-| 离线核对文件是否完整 | `vivocloud verify -o ./archive --json` |
-
-`rec list`、`rec stats` 和 `rec search` 默认包含全部可见类型。批量拉取默认只收 `recorder` 普通录音。可按需指定 `--type phonecall`（通话）、`--type app`（应用）、`--type unknown` 或 `--type all`，多种类型用逗号分隔。单独指定 ID 下载时直接按 ID 选择。
-
-`--since` 和 `--until` 以录音时间、笔记修改时间筛选。仅填日期时按当前系统时区计算，结束日期包含当天。`--limit` 对每个资料类别分别计数，增量拉取只计待处理的条目。其余选项见相应命令的 `--help`。
-
-## 文件与增量
-
-默认目录为 `~/.local/share/vivocloud/`，可用 `VIVOCLOUD_OUTPUT` 修改。`sync -o` 指向包含两个子目录的根目录。单独的 `rec pull -o` 和 `note export -o` 直接写入指定目录。
 
 ```text
-vivocloud/
-├── recordings/    录音原文件和 *.transcript.md
-└── notes/         原子笔记 Markdown 和 assets/ 附件
+archive/
+├── recordings/    原音和 *.transcript.md
+└── notes/         Markdown 和 assets/ 附件
 ```
 
-- 每个子目录的 `.vivocloud-state.json` 记录账号指纹、云端版本和本地文件摘要。整体移动目录后仍可复用。不同账号请使用不同目录。
-- 已拉取的文件即使被下游移走也会跳过。用 `--restore-missing` 补缺，用 `--force` 重新取回匹配项。写入前比对同名文件，保留已有不同内容。目录需要支持硬链接。
-- 云端笔记或转写发生变化时，保留本地旧版，清单指向新版。音频和转写分别判断增量。删掉云端条目不会连带删除本地文件。
-- `sync --no-transcripts` 只收音频与笔记。手机尚未同步转写时，后续 `sync` 可单独补入文本。CLI 不发起新的语音识别。
-- 列表与详情会重新查询云端。增量主要节省原文件、正文及附件的重复传输与下游处理。中断时保留已完成项，重跑后未完成的文件从头下载。
+- 两个子目录各自有 `.vivocloud-state.json`，记录账号指纹、云端版本和文件摘要。移动目录时连同隐藏清单一起保留。不同账号分目录存放。目录需支持硬链接。
+- `--since` 和 `--until` 按录音时间或笔记修改时间筛选。只填日期时按系统时区计算，结束日含当天。`--limit` 对录音、笔记分别计数。音频和对应文字合占一个名额。
+- 每次重新查云端目录，已保存版本通常跳过。转写后到可单独拉取，长期接收可省略时间条件。`sync --no-transcripts` 跳过文字。云端资料删除后本地副本保留。
+- 文件搬走后默认跳过。需要补缺时用 `--restore-missing`。内容被改动时先保护本地修改，再按需用 `--force`。重名时复用相同文件或另存新文件。中断后保留已完成项，未完成的单个文件从头下载。
 
-## 给 Agent
+## 会话与隐私
+
+| 环境变量 | 用途和默认值 |
+| --- | --- |
+| `VIVOCLOUD_OUTPUT` | 归档根目录，默认 `~/.local/share/vivocloud` |
+| `VIVOCLOUD_HOME` | 会话目录，默认 `~/.config/vivocloud` |
+| `VIVOCLOUD_BROWSER` | 指定登录用的 Chromium 可执行文件，默认尝试 Chrome |
+
+`session.json` 含授权信息，未另行加密。macOS 和 Linux 上会话目录权限为 0700，文件为 0600。会话失效时重新扫码。`logout` 只清除本机 CLI 会话。避免将会话、导出文件和完整 JSON 提交到 Git 或公共日志。
+
+CLI 使用网页端服务，接口和登录策略可能变化。下载不转码，已有样本与网页导出逐字节一致。手机到云端这一段没有独立比对。真实样本覆盖范围和限制见[实现与验证](docs/verification.md)。
+
+## 开发与交付
 
 ```sh
-vivocloud sync --json
-vivocloud files --json
+pnpm check         # 格式、类型、离线测试和构建
+pnpm test:package  # 在临时目录装包，使用模拟账号验证，安装依赖可能需要 npm 源
+pnpm test:live     # 可选。需要真实账号会话，仅读取小样本
+npm pack           # 生成本地安装包
 ```
 
-`--json` 的标准输出只有一个 JSON 对象。成功读 `data.pulled` 和 `data.transcripts` 内的绝对路径 `file`。首次处理历史数据或补处理可读 `files` 的 `data`。退出码 `0` 为成功，`1` 表示命令失败，`2` 表示有单项失败或校验问题。代码为 `2` 时已成功的条目仍可用。详见 [Agent 调用约定](docs/agent.md) 和 [随包操作指南](skills/vivocloud/SKILL.md)。
-
-## 隐私和已知边界
-
-- 会话放在 `~/.config/vivocloud/session.json`，可用 `VIVOCLOUD_HOME` 指定独立目录。文件含有授权信息，未另行加密。在 macOS/Linux 上会话目录权限为 0700，文件为 0600。不要共享会话目录，避免把本地导出文件或 JSON 输出提交进 Git。
-- 录音经网页的音频导出路径获取，不做转码。下载核对大小和音频文件头，云端提供可用摘要时同时核对。本地 SHA-256 供后续校验。与网页导出一致不能证明手机和云端同步之间从未转码。
-- 普通富文本支持常见标题、列表、待办、表格和可识别的附件。加密、手写或其他专有格式可能无法导出。外部媒体不自动抓取。请检查 `warnings` 和 `failed`。Markdown 可能无法完整复现手机版式。
-- 使用网页版对应的服务，接口、授权有效期或账号策略可能变化。没有对会话有效时长或永久续期作保证。详见 [实现与验证](docs/verification.md)。
-
-## 开发
-
-```sh
-pnpm check       # 格式、类型、离线测试和构建
-pnpm test:live   # 显式选择真实账号，只读，先登录
-npm pack         # 生成本地安装包，不发布
-```
-
-本项目按本地私有项目交付。第三方参考和许可见 [NOTICE](NOTICE)。
+版本变化见 [CHANGELOG](CHANGELOG.md)。第三方参考和许可见 [NOTICE](NOTICE)。

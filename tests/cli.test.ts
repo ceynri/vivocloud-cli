@@ -3,21 +3,13 @@ import { spawnSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { CookieJar } from 'tough-cookie';
-import { sha256 } from '../src/core.js';
-import { ORIGIN } from '../src/http.js';
-import { SessionStore } from '../src/session.js';
-import { temp } from './fixtures.js';
+import { mockSession, temp } from './fixtures.js';
 
 async function cli(t: TestContext, auth = true) {
   const root = await temp(t);
   const home = join(root, 'home');
   const output = join(root, '输出 目录');
-  if (auth) {
-    const jar = new CookieJar();
-    jar.setCookieSync('sample=fake-cookie; Path=/; Secure', ORIGIN);
-    await new SessionStore(home).save(sha256('vivocloud:cn:42').slice(0, 20), jar);
-  }
+  if (auth) await mockSession(home);
   return (args: string[], expected = 0, fail = false) => {
     const code = "await import('./tests/cli-fixture.ts');await import('./src/cli.ts')";
     const result = spawnSync(
