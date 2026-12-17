@@ -4,7 +4,7 @@ import { inspect } from './files.js';
 import { select } from './filters.js';
 import type { Reader, Vivo } from './http.js';
 import { locked, stat } from './local.js';
-import { noteMarkdown, transcriptMarkdown } from './markdown.js';
+import { noteMarkdown, transcriptMarkdown, type TextKind } from './markdown.js';
 import { notes, readNote, trashedNotes, type NoteEntry } from './notes.js';
 import { hasText, recordings, type AudioEntry } from './recordings.js';
 import { checkAssetsDir, layout, loadState, type State } from './state.js';
@@ -12,7 +12,7 @@ import { checkAssetsDir, layout, loadState, type State } from './state.js';
 type Client = Reader & Pick<Vivo, 'moveNotes' | 'moveRecordings'>;
 type Kind = 'recording' | 'note';
 type Item = AudioEntry | NoteEntry;
-type Options = { dir: string; confirm?: string; dryRun?: boolean };
+type Options = { require?: string; dir: string; confirm?: string; dryRun?: boolean };
 
 function snapshot(client: Reader, kind: Kind, trash: boolean): Promise<Item[]> {
   if (kind === 'recording') return recordings(client, trash);
@@ -32,7 +32,7 @@ async function noteCounter(client: Reader) {
 
 const stale = () => new Fault('CONFLICT', '云端或本地版本不符，或缺少完整副本。请同步、校验后重新预演。');
 
-async function verifyCopy(client: Reader, item: Item, dir: string, state: State) {
+async function verifyCopy(client: Reader, item: Item, dir: string, state: State, originalOnly: boolean) {
   const check = async (kind: string, version: string) => {
     const row = state.entries[kind + ':' + item.info.id];
     if (!row || row.version !== version || row.warnings?.length) throw stale();
@@ -42,11 +42,24 @@ async function verifyCopy(client: Reader, item: Item, dir: string, state: State)
     return row;
   };
   if ('transcript' in item) {
+    const verifiedHash = async (kind: TextKind) => {
+      const hash = sha256(transcriptMarkdown(item, kind));
+      const row = state.entries[kind + ':' + item.info.id];
+      if (row?.version !== hash || row.main.sha256 !== hash || row.warnings?.length) return;
+      if ((await inspect(dir, row.main)) === 'ok') return hash;
+    };
+    if (originalOnly) {
+      if (!item.info.hasTranscript) throw stale();
+      const hash = (await verifiedHash('transcript')) ?? (await verifiedHash('original'));
+      if (!hash) throw stale();
+      return hash;
+    }
     if (!item.ref) throw stale();
     const audio = await check('recording', item.version);
-    if (hasText(item)) {
-      const hash = sha256(transcriptMarkdown(item));
-      if ((await check('transcript', hash)).main.sha256 !== hash) throw stale();
+    if (hasText(item) && !(await verifiedHash('transcript'))) {
+      if (item.info.hasTranscript && !(await verifiedHash('original'))) throw stale();
+      if (item.info.hasArrangement && !(await verifiedHash('arranged'))) throw stale();
+      if (item.info.hasSummary && !(await verifiedHash('summary'))) throw stale();
     }
     return audio.main.sha256;
   }
@@ -62,6 +75,12 @@ async function verifyCopy(client: Reader, item: Item, dir: string, state: State)
 export async function recycle(client: Client, kind: Kind, restore: boolean, ids: string[], options: Options) {
   if (!ids.length || (options.dryRun && options.confirm !== undefined))
     throw new Fault('USAGE', '请指定 ID。--dry-run 和 --confirm 不能同时使用。');
+  if (
+    options.require !== undefined &&
+    (restore || kind !== 'recording' || !['full', 'original'].includes(options.require))
+  )
+    throw new Fault('USAGE', 'rec delete --require 仅支持 full 或 original。');
+  const requirement = kind === 'recording' && !restore ? (options.require ?? 'full') : undefined;
   const dir = resolve(options.dir);
   const run = async () => {
     const counter = kind === 'note' ? await noteCounter(client) : undefined;
@@ -83,8 +102,16 @@ export async function recycle(client: Client, kind: Kind, restore: boolean, ids:
           throw new Fault('UNSUPPORTED', '加密或无版本的笔记请在手机操作。');
         revisions.push(item.revision);
       }
-      const localSha256 = state ? await verifyCopy(client, item, dir, state) : undefined;
-      items.push({ id, title, localSha256, ...('type' in item.info ? { type: item.info.type } : {}) });
+      const localSha256 = state
+        ? await verifyCopy(client, item, dir, state, requirement === 'original')
+        : undefined;
+      items.push({
+        id,
+        title,
+        localSha256,
+        ...(requirement ? { require: requirement } : {}),
+        ...('type' in item.info ? { type: item.info.type } : {}),
+      });
     }
     const action = restore ? 'restore' : 'delete';
     const confirmation = sha256(

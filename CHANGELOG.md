@@ -1,5 +1,10 @@
 # 版本记录
 
+## 0.4.0
+
+- `rec pull`、`rec download` 默认取原音和已有文字。仅需原音请指定 `--content audio`。支持分稿多选和 `sync --content note,text`。
+- `rec delete --require original` 可凭已校验的转写原文预演和移入整条录音。默认仍需完整归档。
+
 ## 0.3.0
 
 - 新增录音与笔记的[回收站操作](skills/vivocloud/references/trash.md)。查看和预演只读，移入前校验归档，执行后核对云端结果。写入功能处于实验阶段。

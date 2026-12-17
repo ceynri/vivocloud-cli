@@ -186,11 +186,14 @@ function renderSegments(segments: Segment[]) {
     )
     .join('\n\n');
 }
-export function transcriptMarkdown(entry: AudioEntry) {
+export type TextKind = 'transcript' | 'original' | 'arranged' | 'summary';
+export function transcriptMarkdown(entry: AudioEntry, kind: TextKind = 'transcript') {
   const { segments, arranged, summary } = entry.transcript;
+  const all = kind === 'transcript';
   const blocks = ['# ' + literal(entry.info.title)];
-  if (summary) blocks.push('## 摘要', summary.split(/\r?\n/).map(literal).join('\n'));
-  if (arranged.length) blocks.push('## 整理稿', renderSegments(arranged));
-  if (segments.length) blocks.push('## 原文', renderSegments(segments));
+  if ((all || kind === 'summary') && summary)
+    blocks.push('## 摘要', summary.split(/\r?\n/).map(literal).join('\n'));
+  if ((all || kind === 'arranged') && arranged.length) blocks.push('## 整理稿', renderSegments(arranged));
+  if ((all || kind === 'original') && segments.length) blocks.push('## 原文', renderSegments(segments));
   return blocks.join('\n\n') + '\n';
 }

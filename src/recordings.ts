@@ -165,7 +165,7 @@ export function parseRecording(row: Row): AudioEntry {
     duration: duration ? duration / 1000 : null,
     size: bytes ?? null,
     hasTranscript: segments.length > 0,
-    hasSummary: !!summary,
+    hasSummary: !!summary.trim(),
     hasArrangement: arranged.length > 0,
   };
   // Title edits or cloud ASR updates should not cause the same audio to be ingested twice.

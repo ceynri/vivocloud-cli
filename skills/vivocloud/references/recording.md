@@ -1,5 +1,9 @@
 # 录音机
 
+## 整理录音
+
+日常整理先用 `rec export-text` 取合稿。日记以原文保留措辞和语气，会议优先看整理稿，缺整理稿就读原文。摘要只用于定位。数字、结论和引语回查原文。按 ID 对照 `rec list --type recorder --json` 与本地清单，区分已拉过、手机未生成和同步失败。缺原文、关键段落有歧义或需要精确对齐时，仅为该 ID 取原音复听或交给本地 ASR。用户限定只取文字时报告缺口。
+
 ## 找到提过某个词的原话
 
 例子是「过去七天哪次提到了复盘，原话是什么」。先查文字，标题可能只有日期。
@@ -41,11 +45,11 @@ vivocloud rec info "$ID" --json
 按需要选一条。指定归档根目录时，录音命令的 `-o` 指向其 `recordings` 子目录。
 
 ```sh
-vivocloud rec download "$ID" --with-transcript --json
+vivocloud rec download "$ID" --content audio --json
 vivocloud rec export-text --since 7d --type recorder --json
-vivocloud rec pull --type recorder --limit 10 --with-transcript --json
+vivocloud rec pull --type recorder --limit 10 --content original,arranged --json
 ```
 
-- `download` 可以给多个 ID。它会重新请求所选原音，更新本地拉取记录。只缺一条文字时直接用 `transcript`。定期接收用 `pull`，省略 `--with-transcript` 只收原音。
+- `download` 可以给多个 ID。它重新获取指定内容。定期接收用 `pull`。两者默认取原音和全部文字。只收一份合稿用 `--content text`，需要独立文件时从 `original,arranged,summary` 逗号多选，缺哪份跳过哪份。
 - `export-text` 只写有现成文字的 Markdown，可能只有摘要。取 `data.pulled[].file`。只有联合导出时文字才在 `data.transcripts[]`。用 `kind` 和 `id` 关联，不按数组位置配对。
 - 原音失败也要检查文字结果。已有文件被搬走、需恢复历史任务或校验文件时，见[归档与恢复](ingest.md)。

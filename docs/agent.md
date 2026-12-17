@@ -4,7 +4,7 @@
 
 ## 选择输入
 
-- 日常任务用 `vivocloud sync --json`，解析 `data.pulled` 和 `data.transcripts`。音频和文字可能分批抵达。若要优先处理现成文字，先按录音 ID 合并两组结果，再检查以前的处理记录。
+- 文字工作流用 `vivocloud sync --content note,text --json`，完整归档用 `vivocloud sync --json`，解析 `data.pulled` 和 `data.transcripts`。音频和文字可能分批抵达。若要优先处理现成文字，先按录音 ID 合并两组结果，再检查以前的处理记录。
 - 首次接入或漏跑用 `vivocloud inbox --json`。它离线核对主文件和附件，仅返回校验通过的资料。同一录音优先选文字，原音损坏时仍可处理健康的转写。仅有摘要的文件也算文字，引用前请检查原文是否存在。
 - 需要所有原件时用 `files` 定位，`verify` 核对。`inbox` 和 `sync` 默认只涉及普通录音和笔记，`files` 与 `verify` 检查指定目录的所有类型。完整的命令选择和异常处理见[归档与恢复](../skills/vivocloud/references/ingest.md)。
 

@@ -9,8 +9,8 @@ import type { Note } from './notes.js';
 
 const STATE_FILE = '.vivocloud-state.json';
 const digest = /^[a-f0-9]{64}$/;
-const entryKey = /^(note|recording|transcript):[\w.:-]{1,256}$/;
-export type Kind = 'recording' | 'transcript' | 'note';
+const entryKey = /^(note|recording|transcript|original|arranged|summary):[\w.:-]{1,256}$/;
+export type Kind = 'recording' | 'transcript' | 'original' | 'arranged' | 'summary' | 'note';
 type LocalInfo =
   Pick<Recording, 'type' | 'duration' | 'recordedAt' | 'timeSource'> | Pick<Note, 'createdAt' | 'updatedAt'>;
 // Preserve only the local routing fields, never the original cloud response.
@@ -166,7 +166,9 @@ export async function inbox(output: string, type = 'recorder') {
   const dirs = await localDirs(output);
   const results = await Promise.all(dirs.map((dir) => scan(dir, types)));
   const all = results.flatMap((r) => r.items);
-  const texts = new Set(all.filter((item) => item.kind === 'transcript').map((item) => item.id));
+  const texts = new Set(
+    all.filter((item) => item.kind === 'transcript' || item.kind === 'original').map((item) => item.id),
+  );
   const items = all.filter((item) => item.kind !== 'recording' || !texts.has(item.id));
   return { items, issues: results.flatMap((r) => r.issues) };
 }

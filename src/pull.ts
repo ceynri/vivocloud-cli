@@ -3,7 +3,7 @@ import { Fault, failure, sha256 } from './core.js';
 import { attachmentExt, download, writeText, type Artifact, type Written } from './files.js';
 import type { Reader } from './http.js';
 import { ensureDir, locked, stat } from './local.js';
-import { noteMarkdown, transcriptMarkdown } from './markdown.js';
+import { noteMarkdown, transcriptMarkdown, type TextKind } from './markdown.js';
 import { notes, readNote, unavailableNote, type NoteEntry } from './notes.js';
 import { hasText, recordings, type AudioEntry } from './recordings.js';
 import type { makeFilter } from './filters.js';
@@ -78,17 +78,17 @@ function audioJob(client: Reader, item: AudioEntry): Work {
   };
 }
 
-function textJob(item: AudioEntry): Work {
+function textJob(item: AudioEntry, kind: TextKind): Work {
   const { title, id } = item.info;
-  const content = transcriptMarkdown(item);
+  const content = transcriptMarkdown(item, kind);
   return {
-    kind: 'transcript',
+    kind,
     id,
     title,
     version: sha256(content),
     info: item.info,
     async perform(dir) {
-      const main = await writeText(dir, id, title + '--' + sha256(id).slice(0, 8), content, 'transcript.md');
+      const main = await writeText(dir, id, title + '--' + sha256(id).slice(0, 8), content, kind + '.md');
       return { main };
     },
   };
@@ -228,7 +228,8 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
             else delete state.entries[key];
             throw error;
           }
-          const target = separateText && kind === 'transcript' ? report.transcripts : report.pulled;
+          const target =
+            separateText && kind !== 'recording' && kind !== 'note' ? report.transcripts : report.pulled;
           target.push({
             ...job.info,
             kind,
@@ -269,21 +270,28 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
   return locked(dir, run);
 }
 
+export type Content = 'audio' | 'text' | 'original' | 'arranged' | 'summary' | 'note';
+type Selection = ReadonlySet<Content>;
 export function pullRecordings(
   client: Reader,
   items: AudioEntry[],
   options: PullOptions,
-  mode: 'audio' | 'both' | 'text' = 'audio',
+  mode: 'audio' | 'both' | 'text' | Selection = 'audio',
 ) {
+  const parts =
+    typeof mode === 'string' ? new Set<Content>(mode === 'both' ? ['audio', 'text'] : [mode]) : mode;
   const jobs = items
     .map((item) => {
       const group: Work[] = [];
-      if (mode !== 'text') group.push(audioJob(client, item));
-      if (mode !== 'audio' && hasText(item)) group.push(textJob(item));
+      if (parts.has('audio')) group.push(audioJob(client, item));
+      if (parts.has('text') && hasText(item)) group.push(textJob(item, 'transcript'));
+      if (parts.has('original') && item.info.hasTranscript) group.push(textJob(item, 'original'));
+      if (parts.has('arranged') && item.info.hasArrangement) group.push(textJob(item, 'arranged'));
+      if (parts.has('summary') && item.info.hasSummary) group.push(textJob(item, 'summary'));
       return group;
     })
     .filter((group) => group.length);
-  return batch(client, jobs, options, mode === 'both');
+  return batch(client, jobs, options, parts.has('audio'));
 }
 
 export function pullNotes(client: Reader, items: NoteEntry[], options: PullOptions) {
@@ -299,8 +307,12 @@ export async function sync(
   client: Reader,
   options: PullOptions,
   filter: ReturnType<typeof makeFilter>,
-  includeText: boolean,
+  includeText: boolean | Selection,
 ) {
+  const parts =
+    typeof includeText === 'boolean'
+      ? new Set<Content>(includeText ? ['audio', 'text', 'note'] : ['audio', 'note'])
+      : includeText;
   const root = resolve(options.output);
   const run = async () => {
     await layout(root, 'archive');
@@ -310,7 +322,7 @@ export async function sync(
       await layout(join(root, name), 'leaf');
       await loadState(join(root, name), client.account.fingerprint);
     }
-    return syncDirs(client, root, options, filter, includeText);
+    return syncDirs(client, root, options, filter, parts);
   };
   if (options.dryRun) return run();
   await ensureDir(root);
@@ -322,7 +334,7 @@ async function syncDirs(
   root: string,
   options: PullOptions,
   filter: ReturnType<typeof makeFilter>,
-  includeText: boolean,
+  parts: Selection,
 ) {
   const merged: Report = {
     outputDir: root,
@@ -335,6 +347,8 @@ async function syncDirs(
     failed: [],
   };
   for (const kind of ['recording', 'note'] as const) {
+    if (kind === 'note' && !parts.has('note')) continue;
+    if (kind === 'recording' && parts.size === 1 && parts.has('note')) continue;
     const output = join(root, kind === 'note' ? 'notes' : 'recordings');
     let result: Report;
     try {
@@ -345,7 +359,7 @@ async function syncDirs(
               client,
               (await recordings(client)).filter(filter.recording),
               { ...options, output },
-              includeText ? 'both' : 'audio',
+              parts,
             );
     } catch (error) {
       const problem = failure(error);
@@ -360,7 +374,10 @@ async function syncDirs(
     for (const item of [...result.pulled, ...result.transcripts])
       item.relativePath = relative(root, item.file);
     merged.planned.push(...result.planned);
-    merged.pulled.push(...result.pulled);
+    for (const file of result.pulled) {
+      if (file.kind === 'recording' || file.kind === 'note') merged.pulled.push(file);
+      else merged.transcripts.push(file);
+    }
     merged.transcripts.push(...result.transcripts);
     merged.failed.push(...result.failed);
     if (result.failed.some((f) => ['ACCOUNT_MISMATCH', 'AUTH_REQUIRED', 'RATE_LIMITED'].includes(f.code)))

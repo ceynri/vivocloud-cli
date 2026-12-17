@@ -72,9 +72,28 @@ vivocloud verify
 | 看最近的普通录音和文字覆盖情况 | `vivocloud rec list --type recorder --limit 10`、`vivocloud rec stats --type recorder` |
 | 搜标题和手机已有的文字 | `vivocloud rec search "复盘" --text --since 7d --type recorder --json` |
 | 核对单条详情、逐段转写、整理稿和摘要 | `vivocloud rec info <id> --json`、`vivocloud rec transcript <id> --json` |
-| 指定一条或多条，重新获取原音及文字 | `vivocloud rec download <id> --with-transcript` |
-| 增量下载普通录音原文件 | `vivocloud rec pull -o ./archive/recordings` |
+| 指定一条或多条，重新获取原音及文字 | `vivocloud rec download <id>` |
+| 增量下载普通录音原文件 | `vivocloud rec pull --content audio -o ./archive/recordings` |
 | 只导出已有文字，文件在 `data.pulled` | `vivocloud rec export-text --json` |
+
+### 按内容选择
+
+`--type` 筛选录音来源，`--content` 用逗号多选要保存的内容。省略时 `rec pull` 和 `rec download` 取原音和全部已有文字，`sync` 还取笔记。只要原音的旧脚本请显式加 `--content audio`。旧选项 `--with-transcript` 和 `--no-transcripts` 仍可单独使用。
+
+| 内容 | 输出 |
+| --- | --- |
+| `audio` | 原音 |
+| `text` | 所有已有文字合成一份 Markdown，沿用原来的 `transcript` 归档 |
+| `original,arranged,summary` | 原文、整理稿、摘要，按所选类型分别保存与增量跟踪，可任选组合 |
+| `note` | 原子笔记和附件，仅用于 `sync` |
+
+```sh
+vivocloud sync --content note,text --json
+vivocloud rec pull --content original,arranged --json
+vivocloud rec download "$ID" --content audio --json
+```
+
+`text` 与分稿互斥。未生成的文字跳过，缺稿不触发音频下载或新转写。用 `rec list --type recorder --json` 查看文字覆盖。录音命令仅取文字时读 `data.pulled`，同时选择原音或使用 `sync` 时文字在 `data.transcripts`。同一录音的所有选项合占一个限额。分稿与合稿可以共存，消费时按 ID 归组。
 
 `list`、`stats`、`search` 默认包括全部可见类型。`sync`、`inbox`、`rec pull` 和 `rec export-text` 默认只选 `recorder` 普通录音。通话用 `phonecall`，应用录音用 `app`，未分类用 `unknown`，多种类型用逗号连接。`--type all` 才在批量任务中选全部类型。指定 ID 时直接按 ID 处理。
 
@@ -96,7 +115,7 @@ vivocloud verify
 
 ```sh
 vivocloud sync -o ./archive
-vivocloud rec pull --with-transcript -o ./archive/recordings
+vivocloud rec pull -o ./archive/recordings
 vivocloud note export -o ./archive/notes
 ```
 
@@ -127,6 +146,8 @@ vivocloud rec restore "$ID" --confirm "$RESTORE_CODE" --json
 ```
 
 将 `rec` 换成 `note` 即可处理笔记。可以指定多个 ID。自定义归档时，`delete -o` 传对应的 `recordings` 或 `notes` 子目录。预演和执行都会检查当前账号、版本、主文件以及已有转写或附件。转写未导出、文件被移走、笔记转换有警告等情况会阻止清理。请在下游处理完成且本地副本还完整时执行。
+
+录音默认 `--require full` 校验原音和全部已有文字（合稿或齐全的分稿）。仅需保留原文时可用 `vivocloud rec delete "$ID" --require original --dry-run --json`，执行时保留相同选项。校验要求本地合稿或原文分稿与当前云端渲染一致且有非空原文。**移入的是整条录音，含原音和其他文字**。本地不会自动得到音频备份。CLI 只能确认文件一致，消费完成由调用方判断。
 
 默认只预演。执行后复查云端两侧列表，遇到 `UNCONFIRMED` 应先查状态。云端保留期有限，详见[回收站操作指南](skills/vivocloud/references/trash.md)与[验证边界](docs/verification.md)。
 

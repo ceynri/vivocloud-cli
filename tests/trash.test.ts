@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, unlink } from 'node:fs/promises';
+import { writeFile, unlink, readFile } from 'node:fs/promises';
 import { recycle, trashList } from '../src/trash.js';
 import { recordings } from '../src/recordings.js';
 import { notes, trashedNotes } from '../src/notes.js';
@@ -211,4 +211,67 @@ test('wire format excludes purge, opAll and write retries', async () => {
   await assert.rejects(client.moveRecordings(false, []), { code: 'USAGE' });
   await assert.rejects(client.moveRecordings(false, ops), { code: 'NETWORK' });
   assert.equal(calls.length, 5);
+});
+
+test('original-only cleanup needs current verified speech and binds the requirement', async (t) => {
+  const { client, calls } = fixture();
+  const dir = await temp(t);
+  const list = await recordings(client);
+  const opts = { dir, require: 'original' };
+  const preview = () => recycle(client, 'recording', false, ['a'], opts);
+  const result = await pullRecordings(client, list, { output: dir }, new Set(['original']));
+  await assert.rejects(recycle(client, 'recording', false, ['a'], { dir }), { code: 'CONFLICT' });
+  const { confirmation } = await preview();
+  await writeFile(result.pulled[0]!.file, 'changed');
+  await assert.rejects(preview(), { code: 'CONFLICT' });
+  await pullRecordings(client, list, { output: dir }, 'both');
+  await assert.rejects(recycle(client, 'recording', false, ['a'], { dir, confirm: confirmation }), {
+    code: 'CONFLICT',
+  });
+  assert.equal(calls.length, 0);
+  const fresh = await preview();
+  await recycle(client, 'recording', false, ['a'], { ...opts, confirm: fresh.confirmation });
+  assert.deepEqual(calls, [['a']]);
+});
+
+test('separate drafts neither leak other sections nor authorize cleanup without speech', async (t) => {
+  const { client, calls } = fixture();
+  const dir = await temp(t);
+  const moduleData = {
+    mAudioBean: { mSize: fakeAudio.length, title: '讨论', mSummaryRecognizeItem: { content: '摘要内容' } },
+    mTextArrangementItemInfoBean: { mRecognizeItemList: [{ content: '整理内容' }] },
+    mRecognizeItemInfoBean: { mRecognizeItemList: [{ content: '   ' }] },
+  };
+  client.recorder = async () => ({
+    dataList: { addList: [media('a', {}, { cloudVersion: '42', moduleData: JSON.stringify(moduleData) })] },
+  });
+  const pull = async () =>
+    pullRecordings(
+      client,
+      await recordings(client),
+      { output: dir },
+      new Set(['audio', 'summary', 'arranged', 'original']),
+    );
+  const draft = await pull();
+  assert.deepEqual(draft.failed, []);
+  assert.equal(draft.transcripts.length, 2);
+  for (const part of draft.transcripts) {
+    const body = await readFile(part.file, 'utf8');
+    assert.equal(body.includes('摘要内容'), part.kind === 'summary');
+    assert.equal(body.includes('整理内容'), part.kind === 'arranged');
+  }
+  const preview = () => recycle(client, 'recording', false, ['a'], { dir, require: 'original' });
+  await assert.rejects(preview(), { code: 'CONFLICT' });
+  moduleData.mRecognizeItemInfoBean.mRecognizeItemList = [{ content: '后来生成的原文' }];
+  await assert.rejects(preview(), { code: 'CONFLICT' });
+  const later = await pull();
+  assert.deepEqual(
+    later.transcripts.map((file) => file.kind),
+    ['original'],
+  );
+  assert.ok((await preview()).dryRun);
+  assert.ok((await recycle(client, 'recording', false, ['a'], { dir })).dryRun);
+  moduleData.mRecognizeItemInfoBean.mRecognizeItemList = [{ content: '修订原文' }];
+  await assert.rejects(preview(), { code: 'CONFLICT' });
+  assert.equal(calls.length, 0);
 });

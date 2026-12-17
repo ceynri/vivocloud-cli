@@ -42,6 +42,9 @@ test('JSON errors never start a GUI and usage errors precede any login requireme
   assert.equal(run(['rec', 'pull', '--limit', '0'], 1).code, 'USAGE');
   assert.equal(run(['rec', 'pull', '--type', 'wrong'], 1).code, 'USAGE');
   assert.equal(run(['rec', 'delete'], 1).code, 'USAGE');
+  for (const value of ['', 'audio,', 'note', 'text,summary', 'wrong'])
+    assert.equal(run(['rec', 'pull', '--content', value], 1).code, 'USAGE');
+  assert.equal(run(['rec', 'delete', 'one', '--require', 'summary'], 1).code, 'USAGE');
 });
 test('CLI scopes bulk pulls to ordinary recordings and filters with aliases', async (t) => {
   const run = await cli(t);
@@ -111,4 +114,22 @@ test('sync, partial failure, incremental resume and offline verification have st
   const partial = run(['inbox'], 2).data;
   assert.deepEqual(partial.issues, [{ key: 'recording:one', reason: 'changed', file: audio.file }]);
   assert.equal(partial.items.length, 3);
+});
+
+test('content choices are incremental and independent across commands', async (t) => {
+  const run = await cli(t);
+  const partial = run(['rec', 'pull', '--content', 'original,summary']).data;
+  assert.deepEqual(
+    partial.pulled.map((p: { kind: string }) => p.kind),
+    ['original'],
+  );
+  assert.equal(run(['rec', 'pull', '--content', 'original']).data.alreadyPulled, 1);
+  const all = run(['rec', 'pull']).data;
+  assert.equal(all.pulled[0].kind, 'recording');
+  assert.equal(all.transcripts[0].kind, 'transcript');
+  const subset = run(['sync', '--content', 'note', '--dry-run']).data;
+  assert.ok(subset.planned.length);
+  assert.ok(subset.planned.every((p: { kind: string }) => p.kind === 'note'));
+  assert.equal(run(['rec', 'download', 'one', '--content', 'audio']).data.transcripts.length, 0);
+  assert.equal(run(['rec', 'download', 'one']).data.transcripts.length, 1);
 });

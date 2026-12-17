@@ -2,14 +2,14 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
-import { Command, CommanderError } from 'commander';
+import { Command, CommanderError, Option } from 'commander';
 import { failure, Fault } from './core.js';
 import { makeFilter, positiveInt, select, type Filters } from './filters.js';
 import { login } from './login.js';
 import { markdown, transcriptMarkdown } from './markdown.js';
 import { folders, notes, readNote } from './notes.js';
 import { date, line, listing, outcome, printReport } from './output.js';
-import { pullNotes, pullRecordings, sync } from './pull.js';
+import { pullNotes, pullRecordings, sync, type Content } from './pull.js';
 import { recordings, hasText } from './recordings.js';
 import { SessionStore } from './session.js';
 import { inbox, localDirs, localFiles, verify } from './state.js';
@@ -34,6 +34,7 @@ type ExportFlags = Filters & {
   dryRun?: boolean;
   force?: boolean;
   restoreMissing?: boolean;
+  content?: string;
   withTranscript?: boolean;
   transcripts?: boolean;
 };
@@ -162,33 +163,72 @@ rec
     if (!hasText(item)) throw new Fault('NOT_FOUND', '此录音尚无同步到云端的文字。');
     print({ id, title: item.info.title, ...item.transcript }, () => transcriptMarkdown(item));
   });
+type Scope = 'rec' | 'text' | 'sync';
+const sections: Content[] = ['original', 'arranged', 'summary'];
+function choices(scope: Scope): Content[] {
+  const allowed: Content[] = ['text', ...sections];
+  if (scope !== 'text') allowed.unshift('audio');
+  if (scope === 'sync') allowed.push('note');
+  return allowed;
+}
+function contentFlag(command: Command, scope: Scope) {
+  return command.option(
+    '--content <列表>',
+    choices(scope).join(',') + '，逗号多选。text 合并全部文字，默认拉取全部可用内容',
+  );
+}
+function selection(flags: ExportFlags, scope: Scope): Set<Content> {
+  const allowed = choices(scope);
+  if (flags.content === undefined)
+    return new Set(
+      allowed.filter((c) => !sections.includes(c) && (c !== 'text' || flags.transcripts !== false)),
+    );
+  if (flags.withTranscript || flags.transcripts === false)
+    throw new Fault('USAGE', '--content 不能与旧版转写选项混用。');
+  const values = new Set<Content>();
+  for (const raw of flags.content.split(',')) {
+    const part = allowed.find((c) => c === raw.trim());
+    if (!part) throw new Fault('USAGE', '内容类型可选 ' + allowed.join(','));
+    values.add(part);
+  }
+  if (values.has('text') && sections.some((c) => values.has(c)))
+    throw new Fault('USAGE', 'text 已包含全部文字，请单选 text 或指定分稿。');
+  return values;
+}
 function recPull(cmd: Command, textOnly: boolean) {
   const configured = typeFlag(pullFlags(filterFlags(cmd)), true);
+  const scope = textOnly ? 'text' : 'rec';
+  contentFlag(configured, scope);
   if (!textOnly) configured.option('--with-transcript', '同时导出可用的转写 Markdown');
   configured.action(async (flags: ExportFlags) => {
     const filter = makeFilter(flags, 'recorder');
+    const parts = selection(flags, scope);
     const report = await store.use(async (client) =>
       pullRecordings(
         client,
         (await recordings(client)).filter(filter.recording),
         options(flags, recDir, filter.limit),
-        textOnly ? 'text' : flags.withTranscript ? 'both' : 'audio',
+        parts,
       ),
     );
     printReport(json, report);
   });
 }
-recPull(rec.command('pull').description('增量拉取原录音，默认仅普通录音'), false);
+recPull(rec.command('pull').description('增量拉取普通录音的原音和已有文字'), false);
 recPull(rec.command('export-text').description('只下载已有转写为 Markdown，跳过音频文件'), true);
-output(rec.command('download <ids...>').description('按指定 ID 下载原文件，保留同名文件'))
+contentFlag(
+  output(rec.command('download <ids...>').description('按 ID 下载原音和已有文字，保留同名文件')),
+  'rec',
+)
   .option('--with-transcript', '同时导出可用的转写')
   .action(async (ids: string[], flags: ExportFlags) => {
+    const parts = selection(flags, 'rec');
     const report = await store.use(async (client) =>
       pullRecordings(
         client,
         select(await recordings(client), ids),
         { ...options(flags, recDir), force: true },
-        flags.withTranscript ? 'both' : 'audio',
+        parts,
       ),
     );
     printReport(json, report);
@@ -251,18 +291,20 @@ pullFlags(
   printReport(json, result);
 });
 
-typeFlag(
-  pullFlags(filterFlags(program.command('sync').description('增量拉取普通录音、已有文字和原子笔记'))),
-  true,
+contentFlag(
+  typeFlag(
+    pullFlags(filterFlags(program.command('sync').description('增量拉取普通录音、已有文字和原子笔记'))),
+    true,
+  ),
+  'sync',
 )
   .option('--no-transcripts', '跳过录音文字')
   .action(async (flags: ExportFlags) => {
     const filter = makeFilter(flags, 'recorder');
+    const parts = selection(flags, 'sync');
     printReport(
       json,
-      await store.use((client) =>
-        sync(client, options(flags, base, filter.limit), filter, flags.transcripts !== false),
-      ),
+      await store.use((client) => sync(client, options(flags, base, filter.limit), filter, parts)),
     );
   });
 typeFlag(
@@ -332,36 +374,50 @@ for (const [group, kind, dir] of [
       .option('--confirm <确认码>', '使用本次预演返回的确认码执行');
     if (!restore)
       command.option('-o, --output <目录>', '已归档的' + (kind === 'note' ? '笔记' : '录音') + '子目录');
-    command.action(async (ids: string[], flags: { output?: string; dryRun?: boolean; confirm?: string }) => {
-      const report = await store.use((client) =>
-        recycle(client, kind, restore, ids, {
-          dir: flags.output || dir,
-          dryRun: flags.dryRun,
-          confirm: flags.confirm,
-        }),
+    if (!restore && kind === 'recording')
+      command.addOption(
+        new Option(
+          '--require <校验>',
+          'full 完整归档（默认），original 仅要求最新转写原文。整条录音移入回收站',
+        ).choices(['full', 'original']),
       );
-      outcome(
-        json,
-        report,
-        () =>
-          [
-            (report.dryRun ? '预演，未修改云端。计划' : '已确认') +
-              label +
-              ' ' +
-              report.items.length +
-              ' 项。',
-            ...report.items.map((i) => i.id + '  ' + line(i.title)),
-            ...(report.failed ?? []).map((i) => i.id + '  ' + i.error),
-            ...(report.dryRun
-              ? [
-                  '将影响其他同步设备。核对后去掉 --dry-run，在同一命令末尾加 --confirm ' +
-                    report.confirmation,
-                ]
-              : []),
-          ].join('\n'),
-        !!report.failed?.length,
-      );
-    });
+    command.action(
+      async (
+        ids: string[],
+        flags: { require?: string; output?: string; dryRun?: boolean; confirm?: string },
+      ) => {
+        const report = await store.use((client) =>
+          recycle(client, kind, restore, ids, {
+            dir: flags.output || dir,
+            require: flags.require,
+            dryRun: flags.dryRun,
+            confirm: flags.confirm,
+          }),
+        );
+        outcome(
+          json,
+          report,
+          () =>
+            [
+              (report.dryRun ? '预演，未修改云端。计划' : '已确认') +
+                label +
+                ' ' +
+                report.items.length +
+                ' 项。',
+              ...(flags.require === 'original' ? ['仅核验原文，整条录音（含原音）将移入回收站。'] : []),
+              ...report.items.map((i) => i.id + '  ' + line(i.title)),
+              ...(report.failed ?? []).map((i) => i.id + '  ' + i.error),
+              ...(report.dryRun
+                ? [
+                    '将影响其他同步设备。核对后去掉 --dry-run，在同一命令末尾加 --confirm ' +
+                      report.confirmation,
+                  ]
+                : []),
+            ].join('\n'),
+          !!report.failed?.length,
+        );
+      },
+    );
   }
 }
 
