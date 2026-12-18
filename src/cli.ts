@@ -4,13 +4,16 @@ import { join, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { Command, CommanderError, Option } from 'commander';
 import { failure, Fault } from './core.js';
-import { makeFilter, positiveInt, select, type Filters } from './filters.js';
+import { dateBound, makeFilter, positiveInt, select, type Filters } from './filters.js';
 import { login } from './login.js';
 import { markdown, transcriptMarkdown } from './markdown.js';
 import { folders, notes, readNote } from './notes.js';
 import { date, line, listing, outcome, printReport } from './output.js';
 import { pullNotes, pullRecordings, sync, type Content } from './pull.js';
 import { recordings, hasText } from './recordings.js';
+import { diagnose } from './doctor.js';
+import { changes } from './changes.js';
+import { textFormats, type TextFormat } from './transcript.js';
 import { SessionStore } from './session.js';
 import { inbox, localDirs, localFiles, verify } from './state.js';
 import { recycle, trashList } from './trash.js';
@@ -35,6 +38,7 @@ type ExportFlags = Filters & {
   force?: boolean;
   restoreMissing?: boolean;
   content?: string;
+  format?: TextFormat;
   withTranscript?: boolean;
   transcripts?: boolean;
 };
@@ -73,6 +77,7 @@ function options(flags: ExportFlags, dir: string, limit?: number) {
     dryRun: flags.dryRun,
     force: flags.force,
     restoreMissing: flags.restoreMissing,
+    format: flags.format,
   };
 }
 function print(data: unknown, display?: () => string) {
@@ -91,14 +96,12 @@ program
     const result = await login(seconds, store);
     print(result, () => '登录成功。现在可以运行 vivocloud sync --dry-run。');
   });
-program
-  .command('status')
-  .alias('whoami')
-  .description('通过 HTTP 验证登录，显示脱敏账号标识')
-  .action(async () => {
-    const account = await store.use(async (client) => client.account.fingerprint);
-    print({ loggedIn: true, account }, () => '当前账号 ' + account + '，登录有效。');
-  });
+async function status() {
+  const account = await store.use(async (client) => client.account.fingerprint);
+  print({ loggedIn: true, account }, () => '当前账号 ' + account + '，登录有效。');
+}
+program.command('status').alias('whoami').description('通过 HTTP 验证登录，显示脱敏账号标识').action(status);
+program.command('auth').description('会话诊断').command('status').description('验证当前登录').action(status);
 program
   .command('logout')
   .description('仅删除本机 CLI 会话，保留本地文件和云端数据')
@@ -107,6 +110,39 @@ program
     print({ removed }, () => (removed ? '已清除本机登录记录。' : '当前没有本机登录记录。'));
   });
 
+output(program.command('doctor').description('只读诊断登录、云端目录和本地归档'))
+  .option('--offline', '仅检查本地归档')
+  .action(async (flags: { output?: string; offline?: boolean }) => {
+    const result = await diagnose(store, flags.output || base, !!flags.output, !!flags.offline);
+    outcome(
+      json,
+      { version, ...result },
+      () =>
+        result.checks
+          .map((c) => [c.name, c.status, c.count, c.code, c.detail].filter((v) => v !== undefined).join('  '))
+          .join('\n'),
+      !result.healthy,
+    );
+  });
+program
+  .command('changes')
+  .description('比较云端目录快照，返回本地续查游标')
+  .option('--cursor <游标>', '从指定快照续查')
+  .option('--since <时间>', '按云端时间筛选，例如 24h')
+  .action(async (flags: { cursor?: string; since?: string }) => {
+    if (flags.since !== undefined) dateBound(flags.since, false, Date.now());
+    if (flags.cursor !== undefined && flags.since !== undefined)
+      throw new Fault('USAGE', '--cursor 与 --since 互斥。');
+    const result = await store.use((client) =>
+      changes(client, { dir: join(store.dir, 'changes'), cursor: flags.cursor, since: flags.since }),
+    );
+    print(result, () =>
+      [
+        ...result.items.map((item) => [item.change, item.kind, item.id, item.fields.join(',')].join('  ')),
+        '游标 ' + result.cursor,
+      ].join('\n'),
+    );
+  });
 const rec = program.command('rec').alias('recording').description('录音机原文件和手机端已有的文字');
 function recList(flags: Filters) {
   const filter = makeFilter(flags);
@@ -172,13 +208,16 @@ function choices(scope: Scope): Content[] {
   return allowed;
 }
 function contentFlag(command: Command, scope: Scope) {
-  return command.option(
-    '--content <列表>',
-    choices(scope).join(',') + '，逗号多选。text 合并全部文字，默认拉取全部可用内容',
-  );
+  return command
+    .addOption(new Option('--format <格式>', '录音文字文件格式，默认 markdown').choices(textFormats))
+    .option(
+      '--content <列表>',
+      choices(scope).join(',') + '，逗号多选。text 合并全部文字，默认拉取全部可用内容',
+    );
 }
 function selection(flags: ExportFlags, scope: Scope): Set<Content> {
   const allowed = choices(scope);
+  if (flags.format && flags.transcripts === false) throw new Fault('USAGE', '跳过文字时不能选择格式。');
   if (flags.content === undefined)
     return new Set(
       allowed.filter((c) => !sections.includes(c) && (c !== 'text' || flags.transcripts !== false)),
@@ -193,6 +232,8 @@ function selection(flags: ExportFlags, scope: Scope): Set<Content> {
   }
   if (values.has('text') && sections.some((c) => values.has(c)))
     throw new Fault('USAGE', 'text 已包含全部文字，请单选 text 或指定分稿。');
+  if (flags.format && ![...values].some((value) => value !== 'note' && value !== 'audio'))
+    throw new Fault('USAGE', '--format 只适用于录音文字。');
   return values;
 }
 function recPull(cmd: Command, textOnly: boolean) {
@@ -215,7 +256,7 @@ function recPull(cmd: Command, textOnly: boolean) {
   });
 }
 recPull(rec.command('pull').description('增量拉取普通录音的原音和已有文字'), false);
-recPull(rec.command('export-text').description('只下载已有转写为 Markdown，跳过音频文件'), true);
+recPull(rec.command('export-text').description('只导出已有录音文字，跳过音频文件'), true);
 contentFlag(
   output(rec.command('download <ids...>').description('按 ID 下载原音和已有文字，保留同名文件')),
   'rec',

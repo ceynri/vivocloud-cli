@@ -3,7 +3,8 @@ import { Fault, failure, sha256 } from './core.js';
 import { attachmentExt, download, writeText, type Artifact, type Written } from './files.js';
 import type { Reader } from './http.js';
 import { ensureDir, locked, stat } from './local.js';
-import { noteMarkdown, transcriptMarkdown, type TextKind } from './markdown.js';
+import { noteMarkdown, type TextKind } from './markdown.js';
+import { renderTranscript, type TextFormat } from './transcript.js';
 import { notes, readNote, unavailableNote, type NoteEntry } from './notes.js';
 import { hasText, recordings, type AudioEntry } from './recordings.js';
 import type { makeFilter } from './filters.js';
@@ -22,6 +23,7 @@ type Work = {
   kind: Kind;
   id: string;
   title: string;
+  format?: TextFormat;
   version: string;
   info: AudioEntry['info'] | NoteEntry['info'];
   unavailable?: Fault;
@@ -33,8 +35,9 @@ export type PullOptions = {
   limit?: number;
   force?: boolean;
   restoreMissing?: boolean;
+  format?: TextFormat;
 };
-type Plan = Pick<Work, 'kind' | 'id' | 'title'>;
+type Plan = Pick<Work, 'kind' | 'id' | 'title' | 'format'>;
 type Saved = Plan & {
   file: string;
   relativePath: string;
@@ -78,18 +81,38 @@ function audioJob(client: Reader, item: AudioEntry): Work {
   };
 }
 
-function textJob(item: AudioEntry, kind: TextKind): Work {
+function textJob(item: AudioEntry, kind: TextKind, format: TextFormat = 'markdown'): Work {
   const { title, id } = item.info;
-  const content = transcriptMarkdown(item, kind);
+  let rendered: ReturnType<typeof renderTranscript>;
+  try {
+    rendered = renderTranscript(item, kind, format);
+  } catch (error) {
+    if (!(error instanceof Fault)) throw error;
+    return {
+      kind,
+      id,
+      title,
+      format,
+      version: item.version,
+      info: item.info,
+      unavailable: error,
+      async perform() {
+        throw error;
+      },
+    };
+  }
+  const { content, warnings } = rendered;
   return {
     kind,
     id,
     title,
-    version: sha256(content),
+    format,
+    version: sha256(warnings.length ? JSON.stringify([content, warnings]) : content),
     info: item.info,
     async perform(dir) {
-      const main = await writeText(dir, id, title + '--' + sha256(id).slice(0, 8), content, kind + '.md');
-      return { main };
+      const ext = kind + '.' + (format === 'markdown' ? 'md' : format);
+      const main = await writeText(dir, id, title + '--' + sha256(id).slice(0, 8), content, ext);
+      return { main, warnings };
     },
   };
 }
@@ -138,7 +161,8 @@ async function pending(item: Work, old: Snapshot | undefined, dir: string, optio
   return false;
 }
 
-const retryKey = (job: Work) => job.kind + ':' + job.id;
+const workKey = (job: Work) =>
+  job.kind + (job.format && job.format !== 'markdown' ? '.' + job.format : '') + ':' + job.id;
 
 async function batch(client: Reader, groups: Work[][], options: PullOptions, separateText: boolean) {
   const dir = resolve(options.output);
@@ -164,7 +188,7 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
       const priority = (group: Work[]) =>
         Math.max(
           ...group.map((job) => {
-            const key = retryKey(job);
+            const key = workKey(job);
             return deferred.get(key) === job.version ? rank.get(key)! : 0;
           }),
         );
@@ -176,7 +200,7 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
     for (const group of groups) {
       const jobs = [];
       for (const job of group) {
-        const old = state.entries[job.kind + ':' + job.id];
+        const old = state.entries[workKey(job)];
         if (await pending(job, old, dir, options)) jobs.push(job);
         else if (old && !options.dryRun) {
           const info = localInfo(job.info);
@@ -194,9 +218,10 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
       // Known unavailable items never starve the remaining queue under --limit.
       let counted = false;
       for (const job of jobs) {
-        const { kind, id, title } = job;
+        const { kind, id, title, format } = job;
+        const plan = { kind, id, title, ...(format ? { format } : {}) };
         if (job.unavailable) {
-          report.failed.push({ kind, id, title, ...failure(job.unavailable) });
+          report.failed.push({ ...plan, ...failure(job.unavailable) });
           continue;
         }
         if (!counted) {
@@ -204,10 +229,10 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
           counted = true;
         }
         if (options.dryRun) {
-          report.planned.push({ kind, id, title });
+          report.planned.push(plan);
           continue;
         }
-        const key = retryKey(job);
+        const key = workKey(job);
         try {
           const { main, assets = [], warnings = [] } = await job.perform(dir);
           if (deferred.delete(key)) state.retry = Object.fromEntries(deferred);
@@ -232,9 +257,7 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
             separateText && kind !== 'recording' && kind !== 'note' ? report.transcripts : report.pulled;
           target.push({
             ...job.info,
-            kind,
-            id,
-            title,
+            ...plan,
             file: join(dir, main.path),
             relativePath: main.path,
             bytes: main.bytes,
@@ -246,7 +269,7 @@ async function batch(client: Reader, groups: Work[][], options: PullOptions, sep
           });
         } catch (error) {
           const problem = failure(error);
-          report.failed.push({ kind, id, title, ...problem });
+          report.failed.push({ ...plan, ...problem });
           if (
             ['AUTH_REQUIRED', 'ACCOUNT_MISMATCH', 'RATE_LIMITED', 'UNSAFE_HOST', 'LOCAL_IO'].includes(
               problem.code,
@@ -284,10 +307,12 @@ export function pullRecordings(
     .map((item) => {
       const group: Work[] = [];
       if (parts.has('audio')) group.push(audioJob(client, item));
-      if (parts.has('text') && hasText(item)) group.push(textJob(item, 'transcript'));
-      if (parts.has('original') && item.info.hasTranscript) group.push(textJob(item, 'original'));
-      if (parts.has('arranged') && item.info.hasArrangement) group.push(textJob(item, 'arranged'));
-      if (parts.has('summary') && item.info.hasSummary) group.push(textJob(item, 'summary'));
+      if (parts.has('text') && hasText(item)) group.push(textJob(item, 'transcript', options.format));
+      if (parts.has('original') && item.info.hasTranscript)
+        group.push(textJob(item, 'original', options.format));
+      if (parts.has('arranged') && item.info.hasArrangement)
+        group.push(textJob(item, 'arranged', options.format));
+      if (parts.has('summary') && item.info.hasSummary) group.push(textJob(item, 'summary', options.format));
       return group;
     })
     .filter((group) => group.length);

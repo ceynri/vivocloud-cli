@@ -1,8 +1,16 @@
 # 录音机
 
-## 整理录音
+## 确认内容是否可用
 
-日常整理先用 `rec export-text` 取合稿。日记以原文保留措辞和语气，会议优先看整理稿，缺整理稿就读原文。摘要只用于定位。数字、结论和引语回查原文。按 ID 对照 `rec list --type recorder --json` 与本地清单，区分已拉过、手机未生成和同步失败。缺原文、关键段落有歧义或需要精确对齐时，仅为该 ID 取原音复听或交给本地 ASR。用户限定只取文字时报告缺口。
+`rec info "$ID" --json` 的 `available`、`hasTranscript`、`hasArrangement`、`hasSummary` 分别表示原音、原文、整理稿和摘要当前是否可读。缺项可能尚未同步，也可能从未生成。按调用方指定的内容和格式导出，缺稿时报告缺口。是否换稿、补原音或使用本地识别由调用方决定。
+
+## 选择导出格式
+
+`rec pull`、`rec download`、`rec export-text`、`sync` 的 `--format` 只作用于录音文字。用 `--json` 读回执的 `kind`、`format`、`file` 和 `warnings`。同一条录音可有多种格式，按所需格式取用，避免重复消费。
+
+- `markdown` 为默认，保留原有归档兼容性。`txt` 为纯文本。
+- `json` 每文件一个对象，有 id、title、kind 与所选 segments、arranged、summary。`jsonl` 每行一个片段或一条摘要，用 section 区分 original、arranged、summary。
+- `srt` 和 `vtt` 需要有效起止时间。合稿生成一条字幕轨，有原文时取原文，只有整理稿时取整理稿。导出指定轨用 `--content original` 或 `--content arranged`。部分片段无时间时检查警告。仅有摘要或完全没有有效时间区间会报 `UNSUPPORTED`。
 
 ## 找到提过某个词的原话
 

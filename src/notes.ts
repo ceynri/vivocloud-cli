@@ -31,6 +31,13 @@ export interface NoteDocument {
 }
 export type Folder = { id: string; name: string; parentId: string | null };
 
+export async function noteCounter(client: Reader) {
+  const { updateCount } = object(await client.note('sync/getSyncState', { type: 0 }), '笔记同步状态');
+  if (typeof updateCount !== 'number' || !Number.isSafeInteger(updateCount) || updateCount < 0)
+    throw new Fault('PROTOCOL', '缺少笔记同步版本。');
+  return updateCount;
+}
+
 export async function folders(client: Reader): Promise<Folder[]> {
   const raw = rows(await client.note('noteBook/getList', { maxEntries: 100000 }), '笔记分组');
   if (raw.length >= 100000) throw new Fault('INCOMPLETE', '笔记分组超过单次查询上限。');

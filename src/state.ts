@@ -6,10 +6,12 @@ import { inspect, type Artifact } from './files.js';
 import { atomicJson, locked, stat } from './local.js';
 import type { Recording } from './recordings.js';
 import type { Note } from './notes.js';
+import type { TextFormat } from './transcript.js';
 
 const STATE_FILE = '.vivocloud-state.json';
 const digest = /^[a-f0-9]{64}$/;
-const entryKey = /^(note|recording|transcript|original|arranged|summary):[\w.:-]{1,256}$/;
+const entryKey =
+  /^(?:note|recording|(?:transcript|original|arranged|summary)(?:\.(?:json|jsonl|txt|srt|vtt))?):[\w.:-]{1,256}$/;
 export type Kind = 'recording' | 'transcript' | 'original' | 'arranged' | 'summary' | 'note';
 type LocalInfo =
   Pick<Recording, 'type' | 'duration' | 'recordedAt' | 'timeSource'> | Pick<Note, 'createdAt' | 'updatedAt'>;
@@ -117,9 +119,11 @@ export async function checkAssetsDir(dir: string) {
 
 function describe(dir: string, key: string, item: Snapshot) {
   const separator = key.indexOf(':');
+  const [kind, format] = key.slice(0, separator).split('.') as [Kind, TextFormat?];
   return {
     ...(item.info ? localInfo(item.info) : {}),
-    kind: key.slice(0, separator),
+    kind,
+    ...(kind === 'recording' || kind === 'note' ? {} : { format: format ?? ('markdown' as const) }),
     id: key.slice(separator + 1),
     file: join(dir, item.main.path),
     bytes: item.main.bytes,

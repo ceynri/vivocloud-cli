@@ -104,6 +104,11 @@ test('installed package supports the documented workflows from a different direc
   assert.equal(run(['status'], 1).code, 'AUTH_REQUIRED');
   await mockSession(home);
   assert.equal(run(['status']).data.loggedIn, true);
+  assert.equal(run(['doctor']).data.healthy, true);
+  const baseline = run(['changes']).data;
+  assert.equal(run(['changes', '--cursor', baseline.cursor]).data.fromObservedAt, baseline.observedAt);
+  const sample = run(['rec', 'export-text', '--format', 'jsonl', '-o', join(root, 'jsonl')]).data.pulled[0];
+  assert.equal(JSON.parse(await readFile(sample.file, 'utf8')).section, 'original');
   const rec = run(['rec', 'search', '原文', '--text', '--type', 'recorder', '--since', '7d']).data;
   assert.deepEqual(
     rec.map((row: { id: string }) => row.id),

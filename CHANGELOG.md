@@ -1,5 +1,11 @@
 # 版本记录
 
+## 0.5.0
+
+- `changes` 支持本地观察快照、游标续查和近似时间窗口，区分文字后到、移入回收站和恢复。
+- 录音文字增加 JSON、JSONL、TXT、SRT 和 WebVTT，按格式分别记录增量。Markdown 继续用于清理前校验。
+- `doctor` 分项诊断登录、目录、回收站和本地归档。`auth status` 和 `status` 等价。
+
 ## 0.4.0
 
 - `rec pull`、`rec download` 默认取原音和已有文字。仅需原音请指定 `--content audio`。支持分稿多选和 `sync --content note,text`。

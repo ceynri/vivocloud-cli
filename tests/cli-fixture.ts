@@ -13,6 +13,7 @@ globalThis.fetch = async (url, opts) => {
   }
   if (path === '/note-api/account/getUserInfo') return success({ userId: '42' });
   if (path.endsWith('pullmapping')) {
+    if (process.env.FIXTURE_PROTOCOL === '1') return success({ dataList: { renamed: [] } });
     const good = media(
       'one',
       { title: '普通录音', mCreateTime: Date.now() - 86_400_000 },

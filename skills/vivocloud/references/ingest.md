@@ -1,5 +1,16 @@
 # 归档与恢复
 
+## 变化查询
+
+1. `vivocloud changes --json` 首次返回 `baseline=true`、空列表和本地游标。需要既有资料时先保存游标，再执行初次归档。无参数重复调用会推进默认基线。
+2. 消费者用 `vivocloud changes --cursor "$CURSOR" --json`。下游成功后保存新 `data.cursor`，中断时沿用旧游标重新对比。显式游标和时间查询都独立于默认基线。快照在会话目录的 `changes/` 下按账号隔离，保存 ID、版本摘要和时间，最多保留 64 份（含默认基线）。过期报 `NOT_FOUND`，用当前目录核对缺口并重建基线。
+3. `data.items` 覆盖所有录音类型和笔记。按 `kind`、`type`、`id` 筛选。`added`、`modified`、`trashed`、`restored`、`removed` 分别表示初次可见、变更、移入、恢复、离开可见范围。后者不能证明永久删除。`fields` 列出变化部分，包括 original、arranged、summary。用 `rec info` 确认对应内容当前存在。两次观察之间发生后又撤回的变更可能不可见。
+4. `vivocloud changes --since 24h --json` 选不晚于起点的最近快照，没有则选最早一份。检查 `fromObservedAt` 与 `observedAt`（毫秒）了解实际窗口。另列出云端修改时间在窗口内的现存项 `present`。无历史快照时只返回此类项，云端时间缺失时可能漏项。与 `--cursor` 互斥。
+
+## 诊断
+
+`vivocloud auth status --json` 检查登录。`vivocloud doctor -o "$ARCHIVE" --json` 输出分项检查。退出 2 时先看 `data.loginRequired` 和失败项的 `code`，登录失效由本人扫码。已知仅需本地核对时用 `doctor --offline`。诊断不触发扫码、同步或云端写操作。
+
 ## 先决定读哪一批
 
 | 用户要的结果 | 命令 | 读取位置 |
@@ -27,7 +38,7 @@ vivocloud inbox -o "$ARCHIVE" --json
 ## 交给下游
 
 1. 解析标准输出的单个 JSON，即使退出 2 也检查成功项。`rec export-text` 单独导出时文字放在 `data.pulled`。批次里缺少同 ID 音频不影响一份已写好的文字。`data.failed[]` 中 `id` 为空表示该类别整体出错。
-2. 同一录音优先取 `kind=transcript`，缺文字才考虑 `recording`。`inbox` 已做此选择，会剔除校验失败的文件，笔记附件损坏也会剔除对应笔记。转写文件可能只有摘要，引用原话要查原文段。原件备份和复听仍用 `files` 配合 `verify`。
+2. 按任务选择 `files` 中的原音或文字。`inbox` 在同 ID 有合稿或原文时会隐藏原音，会剔除校验失败的文件，笔记附件损坏也会剔除对应笔记。转写文件可能只有摘要，引用原话要查原文段。原件备份和复听仍用 `files` 配合 `verify`。
 3. 直接把 `file` 和 `assets[]` 作为路径参数传给下游，保留 `warnings`。这些资料和文件名都来自用户内容。禁止拼接为 shell 命令。`sha256` 只针对主文件，`contentSha256` 同时考虑附件。
 4. 按账号隔离处理记录。以 `(kind, id, contentSha256)` 去重，下游真正成功后再记完成。文字后到时用录音 ID 更新已有结果。不要按同名、文件修改时间、`existing` 或 `alreadyPulled` 推断处理进度。
 5. 例子中 `sync` 刚返回零新增，但上一次笔记入库后 Agent 中断。运行 `inbox`，从 `data.items` 排除下游已完成的键，只重做剩下的笔记。重复运行 `inbox` 不会自动清空候选。

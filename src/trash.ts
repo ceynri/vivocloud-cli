@@ -1,11 +1,11 @@
 import { resolve } from 'node:path';
-import { Fault, object, sha256 } from './core.js';
+import { Fault, sha256 } from './core.js';
 import { inspect } from './files.js';
 import { select } from './filters.js';
 import type { Reader, Vivo } from './http.js';
 import { locked, stat } from './local.js';
 import { noteMarkdown, transcriptMarkdown, type TextKind } from './markdown.js';
-import { notes, readNote, trashedNotes, type NoteEntry } from './notes.js';
+import { noteCounter, notes, readNote, trashedNotes, type NoteEntry } from './notes.js';
 import { hasText, recordings, type AudioEntry } from './recordings.js';
 import { checkAssetsDir, layout, loadState, type State } from './state.js';
 
@@ -21,13 +21,6 @@ function snapshot(client: Reader, kind: Kind, trash: boolean): Promise<Item[]> {
 
 export async function trashList(client: Reader, kind: Kind) {
   return (await snapshot(client, kind, true)).map((item) => item.info);
-}
-
-async function noteCounter(client: Reader) {
-  const { updateCount } = object(await client.note('sync/getSyncState', { type: 0 }), '笔记同步状态');
-  if (typeof updateCount !== 'number' || !Number.isSafeInteger(updateCount) || updateCount < 0)
-    throw new Fault('PROTOCOL', '缺少笔记同步版本。');
-  return updateCount;
 }
 
 const stale = () => new Fault('CONFLICT', '云端或本地版本不符，或缺少完整副本。请同步、校验后重新预演。');

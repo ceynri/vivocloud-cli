@@ -182,8 +182,8 @@ export function parseRecording(row: Row): AudioEntry {
   };
 }
 
-export async function recordings(client: Reader, trash = false): Promise<AudioEntry[]> {
-  const mapping = await client.recorder('pullmapping', { cloudMaxVersion: 0 });
+export async function recordings(client: Reader, trash = false, snapshot?: Row): Promise<AudioEntry[]> {
+  const mapping = snapshot ?? (await client.recorder('pullmapping', { cloudMaxVersion: 0 }));
   const { live, deleted } = parts(mapping);
   if (mapping.afterCount != null && Number(mapping.afterCount) > live.length + deleted.length) {
     throw new Fault('INCOMPLETE', '录音数量少于云端统计，请重试。');

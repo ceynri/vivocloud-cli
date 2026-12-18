@@ -1,6 +1,6 @@
 {
   "name": "vivocloud-cli",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "author": "ceynri <ceynri@gmail.com>",
   "description": "Export vivo Cloud recordings, transcripts and Atomic Notes, verify local archives and manage cloud trash.",
   "keywords": [
