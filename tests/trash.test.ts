@@ -41,6 +41,7 @@ function fixture() {
     note: async (...args: Parameters<typeof store.note>) => {
       const [route] = args;
       if (route === 'sync/getSyncState') return { updateCount: state.counter };
+      if (route === 'note/getAllNote/v2' && archived.has('note')) return { notes: null };
       if (route === 'service/getRecentlyDeleted/v2') return { notes: archived.has('note') ? [raw()] : [] };
       return notebook(archived.has('note') ? [] : [raw()], state.html).note(...args);
     },

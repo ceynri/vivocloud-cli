@@ -118,6 +118,8 @@ export async function notes(client: Reader): Promise<NoteEntry[]> {
     const params: Row = { maxEntries: 50, pageNum: page, sortField: 0, syncProtocolVersion: 200 };
     if (cursor !== undefined) params.beforeTimeMs = cursor;
     const data = object(await client.note('note/getAllNote/v2', params), '笔记列表');
+    // Moving the last note to trash returns an explicit null rather than [].
+    if (total === 0 && data.notes === null) return [];
     const batch = rows(data.notes, '笔记列表');
     for (const row of batch) {
       const entry = parseEntry(client, row, names);

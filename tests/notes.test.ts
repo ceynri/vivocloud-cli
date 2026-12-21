@@ -29,6 +29,16 @@ test('paginates 105 notes, applies both cursor and page number, and filters by f
   assert.equal(list.filter(makeFilter({ folder: 'elsewhere' }).note).length, 0);
   assert.equal((await notes(notebook([]))).length, 0);
 });
+test('null note list only represents an empty account when statistics agree', async () => {
+  for (const items of [[], [plainNote('x')]]) {
+    const base = notebook(items);
+    const client = notebook(items, '', {
+      note: async (key, data) => (key === 'note/getAllNote/v2' ? { notes: null } : base.note(key, data)),
+    });
+    if (items.length) await assert.rejects(notes(client), { code: 'PROTOCOL' });
+    else assert.deepEqual(await notes(client), []);
+  }
+});
 test('short, duplicated, foreign or deleted notes stop a misleading export', async () => {
   await assert.rejects(notes(notebook([plainNote('same'), plainNote('same')])), { code: 'INCOMPLETE' });
   await assert.rejects(notes(notebook([plainNote('other', { userId: '900' })])), {
